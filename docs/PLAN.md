@@ -126,14 +126,24 @@ screen off; close and reopen (no new pairing); mobile data away from Wi-Fi; the 
 (play a song on Wi-Fi, then with Wi-Fi and mobile data off play it again).
 
 ### Stage 3 — Browse, search, library
-- Catalog, search and library through the librespot session (spclient/metadata), not the
-  Web API: no shared quota, no developer setup. Undocumented, so behind one module that can
-  fall back to the Web API with an own Client ID. Responses cached in SQLite.
-- Pages: Home (your playlists, recently played, top), Search (tracks/albums/artists/playlists),
-  Library (liked songs, albums, playlists), Playlist, Album, Artist.
-- Actions: like/unlike, add to playlist, play from any list (plays via Stage 2's player).
+- Soloist only plays; catalog, search and library come from the **Web API with the user's own
+  Client ID** (Developer Dashboard, "Personal" tier: owner + up to 5 users, search limit 10,
+  refresh token ~180 days). The session channels of the librespot plan are gone with librespot.
+- Sign-in: PKCE, redirect `http://127.0.0.1:5588/callback`. Spotify's login page is blank in
+  Sailfish's Gecko, so the phone serves a one-time helper page on the Wi-Fi
+  (`http://<phone-ip>:5589/<token>`): open it on a computer, sign in, paste the final address.
+  Fallback in the app: copy link / paste the final address. Refresh token in Sailfish Secrets.
+- **3a (0.4.0):** library setup page, search (songs, albums, playlists, artists), tap plays on
+  the phone through Soloist.
+- **3b:** Home (your playlists, recently played), Library (liked songs, albums, playlists),
+  Playlist, Album, Artist pages; play from any list position; like/unlike. Responses cached.
 
-**You test:** search and play; open a playlist; like a song and see it in Spotify on another device.
+3a ✅ 2026-12-20: sign-in (paste of the final address), search and play work on the phone.
+
+**You test (3a):** set up the Client ID, sign in via the helper page, search, play a song, an
+album and a playlist from the results; restart the app — still signed in.
+**You test (3b):** open a playlist and play from the 5th song; like a song and see it in
+Spotify on another device.
 
 ### Stage 4 — Full player
 - Own queue: play next, add to queue, shuffle, repeat, continue the context (album/playlist).
@@ -152,6 +162,8 @@ has little mobile data). Soloist keeps played songs, and their keys, in its play
 Soloist's own behaviour — we use it as it is and never bypass its protection.
 - **Stage 2 test first:** play songs on Wi-Fi, then airplane mode, play them again (also after
   an app restart, and the next day). The result decides the rest of this stage.
+  ✅ 2026-12-20 (0.4.0): already played songs replay without internet. Still to check in
+  Stage 5: after an app restart offline, and the next day.
 - If cached songs play offline:
   - Cache size setting (e.g. 1–16 GB, default 4 GB) and "clear cache" in Settings.
   - Spotime remembers what you played (URI, title, artist, cover; local SQLite, no audio) and

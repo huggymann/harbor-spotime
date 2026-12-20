@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! OAuth 2.0 Authorization Code with PKCE against accounts.spotify.com, with a loopback
-//! listener for the redirects. No client secret anywhere.
+//! OAuth 2.0 Authorization Code with PKCE against accounts.spotify.com for the Web API (library,
+//! search), with the user's own Developer Dashboard Client ID. No client secret anywhere.
 //!
-//! The sign-in (docs/decisions/0001-login.md) is librespot's: its client ID (the one
-//! `SessionConfig::default()` carries), redirect `/login`, scope `streaming` only. Optionally the
-//! user's own Developer Dashboard Client ID comes first (redirect `/callback`, Web API scopes);
-//! our listener then answers that redirect with a redirect to the playback step.
+//! The redirect goes to `http://127.0.0.1:5588/callback`. Signed in on the phone, our loopback
+//! listener receives it. Spotify's pages often do not render in Sailfish's browser, so the
+//! sign-in can also happen on another device: its browser then fails to open that address, and
+//! the user pastes the address into the app (`parse_pasted`).
 
 use std::time::{Duration, Instant};
 
@@ -21,16 +21,11 @@ use crate::error::CoreError;
 
 pub const REDIRECT_PORT: u16 = 5588;
 pub const REDIRECT_URI: &str = "http://127.0.0.1:5588/callback";
-pub const PLAYBACK_REDIRECT_URI: &str = "http://127.0.0.1:5588/login";
-pub const PLAYBACK_SCOPES: &[&str] = &["streaming"];
 const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
-const DEVICE_URL: &str = "https://accounts.spotify.com/oauth2/device/authorize";
-const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// Web API scopes: everything the later stages need, asked once.
 pub const SCOPES: &[&str] = &[
     "user-read-private",
-    "streaming",
     "user-library-read",
     "user-library-modify",
     "playlist-read-private",
@@ -44,7 +39,7 @@ pub const SCOPES: &[&str] = &[
     "user-top-read",
     "user-follow-read",
 ];
-/// How long the listener waits for the browser.
+/// How long a sign-in waits for the browser.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A Developer Dashboard Client ID: 32 hex digits.
@@ -111,8 +106,6 @@ pub fn authorize_url(
 pub struct Tokens {
     pub access: String,
     pub refresh: Option<String>,
-    // Read when Web API calls renew the token (Stage 3).
-    #[allow(dead_code)]
     pub expires_at: Instant,
 }
 
@@ -155,10 +148,6 @@ pub(crate) fn parse_token_response(status: u16, body: &[u8]) -> Result<Tokens, C
                 "invalid_grant" => "invalidGrant",
                 "invalid_client" => "invalidClient",
                 "invalid_request" => "invalidRequest",
-                // Device authorization (RFC 8628) while polling.
-                "authorization_pending" => "pending",
-                "slow_down" => "slowDown",
-                "expired_token" => "loginTimeout",
                 "access_denied" => "accessDenied",
                 _ => "authFailed",
             };
@@ -220,91 +209,6 @@ pub async fn refresh(
         tokens.refresh = Some(refresh_token.to_owned());
     }
     Ok(tokens)
-}
-
-// ---- device authorization (RFC 8628): code shown here, sign-in on another device ----------
-
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-pub struct DeviceStart {
-    #[serde(skip_serializing)]
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    #[serde(default)]
-    pub verification_uri_complete: String,
-    pub expires_in: u64,
-    #[serde(default = "default_interval")]
-    pub interval: u64,
-}
-
-fn default_interval() -> u64 {
-    5
-}
-
-pub(crate) fn parse_device_start(status: u16, body: &[u8]) -> Result<DeviceStart, CoreError> {
-    if !(200..300).contains(&status) {
-        return Err(match serde_json::from_slice::<TokenError>(body) {
-            Ok(e) if e.error == "invalid_client" => CoreError::new(
-                "invalidClient",
-                "device sign-in not allowed for this client",
-            ),
-            _ => CoreError::new("http", format!("device sign-in answered {status}")),
-        });
-    }
-    serde_json::from_slice(body)
-        .map_err(|_| CoreError::new("badResponse", "unexpected device sign-in answer"))
-}
-
-pub async fn start_device(
-    http: &reqwest::Client,
-    client_id: &str,
-    scopes: &[&str],
-) -> Result<DeviceStart, CoreError> {
-    let scope = scopes.join(" ");
-    let resp = http
-        .post(DEVICE_URL)
-        .form(&[("client_id", client_id), ("scope", scope.as_str())])
-        .send()
-        .await?;
-    let status = resp.status().as_u16();
-    let body = resp.bytes().await?;
-    parse_device_start(status, &body)
-}
-
-/// Polls until the user confirmed the code on another device (or it expired).
-pub async fn poll_device(
-    http: &reqwest::Client,
-    client_id: &str,
-    start: &DeviceStart,
-) -> Result<Tokens, CoreError> {
-    let mut interval = start.interval.max(1);
-    let deadline = Instant::now() + Duration::from_secs(start.expires_in);
-    loop {
-        tokio::time::sleep(Duration::from_secs(interval)).await;
-        if Instant::now() > deadline {
-            return Err(CoreError::new("loginTimeout", "the code expired"));
-        }
-        let result = post_token(
-            http,
-            &[
-                ("grant_type", DEVICE_GRANT),
-                ("device_code", start.device_code.as_str()),
-                ("client_id", client_id),
-            ],
-        )
-        .await;
-        match result {
-            Ok(tokens) => return Ok(tokens),
-            Err(e) if e.kind == "pending" => {}
-            Err(e) if e.kind != "slowDown" && e.kind != "network" => {
-                log::warn!("device sign-in: poll answered {} ({})", e.kind, e.message);
-                return Err(e);
-            }
-            Err(e) if e.kind == "slowDown" => interval += 5,
-            // A short network drop must not end the sign-in.
-            Err(_) => log::warn!("device sign-in: poll failed on the network, retrying"),
-        }
-    }
 }
 
 // ---- loopback listener ---------------------------------------------------------------------
@@ -406,26 +310,8 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-async fn respond_redirect(stream: &mut TcpStream, location: &str) {
-    let head = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\
-         Connection: close\r\nCache-Control: no-store\r\n\r\n"
-    );
-    let _ = stream.write_all(head.as_bytes()).await;
-    let _ = stream.shutdown().await;
-}
-
-/// One trip through the sign-in page. With `web_state` (the user's own Client ID): `/callback`
-/// is answered with a redirect to `playback_url`, whose answer lands on `/login`. Without:
-/// the sign-in starts at `playback_url` and only `/login` is expected.
-/// Returns (web code, playback code).
-pub async fn wait_for_codes(
-    listener: &TcpListener,
-    web_state: Option<&str>,
-    playback_url: &str,
-    playback_state: &str,
-) -> Result<(Option<String>, String), CoreError> {
-    let mut web_code: Option<String> = None;
+/// Waits for the browser on this phone to come back to `/callback`; returns the code.
+pub async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, CoreError> {
     loop {
         let (mut stream, _) = listener
             .accept()
@@ -438,34 +324,146 @@ pub async fn wait_for_codes(
         // The path only: the query carries the authorization code.
         let path = request_target(&head).map(|(p, _)| p).unwrap_or("?");
         log::info!("sign-in listener: request for {path}");
-        if let Some(state) = web_state {
-            if let Some(result) = parse_callback(&head, "/callback", state) {
-                match result {
-                    Ok(code) => {
-                        web_code = Some(code);
-                        respond_redirect(&mut stream, playback_url).await;
-                        continue;
-                    }
-                    Err(e) => {
-                        respond(&mut stream, "200 OK", PAGE_FAILED).await;
-                        return Err(e);
-                    }
-                }
-            }
-        }
-        if let Some(result) = parse_callback(&head, "/login", playback_state) {
-            let result = match result {
-                Ok(_) if web_state.is_some() && web_code.is_none() => {
-                    Err(CoreError::new("badCallback", "playback step came first"))
-                }
-                Ok(playback) => Ok((web_code.take(), playback)),
-                Err(e) => Err(e),
-            };
+        if let Some(result) = parse_callback(&head, "/callback", state) {
             let text = if result.is_ok() { PAGE_OK } else { PAGE_FAILED };
             respond(&mut stream, "200 OK", text).await;
             return result;
         }
         respond(&mut stream, "404 Not Found", "Not found.").await;
+    }
+}
+
+/// The address the other device's browser ended on (`http://127.0.0.1:5588/callback?code=…`),
+/// pasted by the user; returns the code.
+pub fn parse_pasted(text: &str, state: &str) -> Result<String, CoreError> {
+    let bad = || CoreError::new("badPaste", "not the address from the end of the sign-in");
+    let text = text.trim();
+    let start = text.find("/callback?").ok_or_else(bad)?;
+    let head = format!("GET {} HTTP/1.1\r\n\r\n", &text[start..]);
+    parse_callback(&head, "/callback", state).ok_or_else(bad)?
+}
+
+// ---- helper page on the Wi-Fi --------------------------------------------------------------
+//
+// Spotify's sign-in pages often stay blank in Sailfish's browser, and the sign-in link is too
+// long to copy between devices. While a sign-in runs, a small page on the phone's Wi-Fi address
+// (random path) offers the link to another device's browser and takes the address that browser
+// ends on. Only during a sign-in; nothing else is served.
+
+pub const HELPER_PORT: u16 = 5589;
+
+/// The phone's address on the local network, if any (no packet is sent).
+pub fn lan_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    match ip {
+        std::net::IpAddr::V4(v4) if v4.is_private() => Some(ip),
+        _ => None,
+    }
+}
+
+pub async fn bind_helper() -> Result<TcpListener, CoreError> {
+    TcpListener::bind(("0.0.0.0", HELPER_PORT))
+        .await
+        .map_err(|_| CoreError::new("listenFailed", format!("cannot listen on {HELPER_PORT}")))
+}
+
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn helper_page(token: &str, auth_url: &str, error: Option<&str>) -> String {
+    let error = error
+        .map(|e| format!("<p style=\"color:#c00\">{}</p>", html_escape(e)))
+        .unwrap_or_default();
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width\"><title>Spotime sign-in</title>\
+         </head><body style=\"font-family:sans-serif;max-width:40em;margin:3em auto;padding:0 1em\">\
+         <h2>Spotime: library sign-in</h2>\
+         <p><b>1.</b> <a href=\"{url}\" target=\"_blank\" rel=\"noreferrer\">Sign in with Spotify</a> \
+         (opens in a new tab).</p>\
+         <p><b>2.</b> After signing in, the new tab shows an error page whose address starts with \
+         <code>http://127.0.0.1:5588/callback</code>. Copy that whole address and paste it here:</p>\
+         {error}<form method=\"get\" action=\"/{token}/done\">\
+         <input name=\"address\" style=\"width:100%;font-size:1em\" autocomplete=\"off\">\
+         <p><button type=\"submit\" style=\"font-size:1em\">Done</button></p></form>\
+         </body></html>",
+        url = html_escape(auth_url),
+    )
+}
+
+async fn respond_html(stream: &mut TcpStream, status: &str, body: &str) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Serves the helper page until the other device hands in a valid address; returns the code.
+pub async fn serve_helper(
+    listener: &TcpListener,
+    token: &str,
+    auth_url: &str,
+    state: &str,
+) -> Result<String, CoreError> {
+    let page = format!("/{token}");
+    let done = format!("/{token}/done");
+    loop {
+        let (mut stream, _) = listener
+            .accept()
+            .await
+            .map_err(|_| CoreError::new("listenFailed", "helper failed"))?;
+        let Some(head) = read_head(&mut stream).await else {
+            continue;
+        };
+        let Some((path, query)) = request_target(&head) else {
+            continue;
+        };
+        if path == page {
+            log::info!("sign-in helper: page opened");
+            respond_html(&mut stream, "200 OK", &helper_page(token, auth_url, None)).await;
+        } else if path == done {
+            let address = url::form_urlencoded::parse(query.as_bytes())
+                .find(|(k, _)| k == "address")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            match parse_pasted(&address, state) {
+                Ok(code) => {
+                    respond(
+                        &mut stream,
+                        "200 OK",
+                        "Done. Spotime finishes the sign-in now; you can close this tab.",
+                    )
+                    .await;
+                    return Ok(code);
+                }
+                Err(e) if e.kind == "accessDenied" => {
+                    respond(&mut stream, "200 OK", PAGE_FAILED).await;
+                    return Err(e);
+                }
+                Err(_) => {
+                    let msg = "That is not the address from the end of the sign-in. Try again.";
+                    respond_html(
+                        &mut stream,
+                        "200 OK",
+                        &helper_page(token, auth_url, Some(msg)),
+                    )
+                    .await;
+                }
+            }
+        } else {
+            respond(&mut stream, "404 Not Found", "Not found.").await;
+        }
     }
 }
 
@@ -496,7 +494,7 @@ mod tests {
         assert_eq!(q["redirect_uri"], REDIRECT_URI);
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["state"], "st");
-        assert!(q["scope"].contains("streaming"));
+        assert!(q["scope"].contains("user-library-read"));
     }
 
     #[test]
@@ -506,7 +504,7 @@ mod tests {
             parse_callback(ok, "/callback", "s1").unwrap().unwrap(),
             "AQB/x"
         );
-        assert!(parse_callback(ok, "/login", "s1").is_none());
+        assert!(parse_callback(ok, "/other", "s1").is_none());
         assert_eq!(
             parse_callback(ok, "/callback", "s2")
                 .unwrap()
@@ -523,22 +521,6 @@ mod tests {
             "accessDenied"
         );
         assert!(parse_callback("GET /favicon.ico HTTP/1.1\r\n\r\n", "/callback", "s1").is_none());
-    }
-
-    #[test]
-    fn device_answers() {
-        let d = parse_device_start(
-            200,
-            br#"{"device_code":"dc","user_code":"UJ4TH3","verification_uri":"https://spotify.com/pair","verification_uri_complete":"https://spotify.com/pair?code=UJ4TH3","expires_in":3599,"interval":5}"#,
-        )
-        .unwrap();
-        assert_eq!(d.user_code, "UJ4TH3");
-        // The device code never goes to the UI.
-        assert!(!serde_json::to_string(&d).unwrap().contains("dc"));
-        let pending = parse_token_response(400, br#"{"error":"authorization_pending"}"#);
-        assert_eq!(pending.unwrap_err().kind, "pending");
-        let slow = parse_token_response(400, br#"{"error":"slow_down"}"#);
-        assert_eq!(slow.unwrap_err().kind, "slowDown");
     }
 
     #[test]
@@ -580,33 +562,59 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let browser = tokio::spawn(async move {
             assert!(get(port, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
-            let r = get(port, "/callback?code=W&state=S1").await;
-            assert!(r.starts_with("HTTP/1.1 302"));
-            assert!(r.contains("Location: https://example.invalid/b"));
-            assert!(get(port, "/login?code=P&state=S2")
+            assert!(get(port, "/callback?code=W&state=S1")
                 .await
                 .contains("Signed in"));
         });
-        let codes = wait_for_codes(&listener, Some("S1"), "https://example.invalid/b", "S2")
-            .await
-            .unwrap();
-        assert_eq!(codes, (Some("W".to_string()), "P".to_string()));
+        assert_eq!(wait_for_code(&listener, "S1").await.unwrap(), "W");
         browser.await.unwrap();
     }
 
+    #[test]
+    fn pasted_address() {
+        let url = "http://127.0.0.1:5588/callback?code=AQB%2Fx&state=s1";
+        assert_eq!(parse_pasted(url, "s1").unwrap(), "AQB/x");
+        assert_eq!(parse_pasted(&format!("  {url}\n"), "s1").unwrap(), "AQB/x");
+        // Without the scheme, as some address bars copy it.
+        assert_eq!(
+            parse_pasted("127.0.0.1:5588/callback?code=C&state=s1", "s1").unwrap(),
+            "C"
+        );
+        assert_eq!(parse_pasted(url, "s2").unwrap_err().kind, "stateMismatch");
+        assert_eq!(parse_pasted("hello", "s1").unwrap_err().kind, "badPaste");
+        assert_eq!(
+            parse_pasted(
+                "http://127.0.0.1:5588/callback?error=access_denied&state=s1",
+                "s1"
+            )
+            .unwrap_err()
+            .kind,
+            "accessDenied"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    async fn listener_playback_only() {
+    async fn helper_page_round_trip() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let browser = tokio::spawn(async move {
-            assert!(get(port, "/login?code=P&state=S2")
-                .await
-                .contains("Signed in"));
+            assert!(get(port, "/other").await.starts_with("HTTP/1.1 404"));
+            let page = get(port, "/T0K").await;
+            // The sign-in link, HTML-escaped.
+            assert!(page.contains("https://accounts.example/a?x=1&amp;y=2"));
+            let bad = get(port, "/T0K/done?address=hello").await;
+            assert!(bad.contains("not the address"));
+            let ok = get(
+                port,
+                "/T0K/done?address=http%3A%2F%2F127.0.0.1%3A5588%2Fcallback%3Fcode%3DC9%26state%3DS",
+            )
+            .await;
+            assert!(ok.contains("Done."));
         });
-        let codes = wait_for_codes(&listener, None, "https://example.invalid/b", "S2")
+        let code = serve_helper(&listener, "T0K", "https://accounts.example/a?x=1&y=2", "S")
             .await
             .unwrap();
-        assert_eq!(codes, (None, "P".to_string()));
+        assert_eq!(code, "C9");
         browser.await.unwrap();
     }
 }

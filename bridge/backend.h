@@ -6,6 +6,7 @@
 #define SPOTIME_BACKEND_H
 
 #include <QObject>
+#include <QList>
 #include <QVariantMap>
 
 class SecretStore;
@@ -24,6 +25,10 @@ class Backend : public QObject
     // {state: "stopped"|"loading"|"playing"|"paused", positionMs, volume, shuffle, repeat,
     //  active, track: {uri, name, artists, album, image, durationMs} or null, error}
     Q_PROPERTY(QVariantMap player READ player NOTIFY playerChanged)
+    // Library and search (Web API, own Client ID):
+    // {state: "noClientId"|"signedOut"|"signingIn"|"ready", clientId, redirectUri,
+    //  user: {id, name, image} or null, loginUrl, error}
+    Q_PROPERTY(QVariantMap web READ web NOTIFY webChanged)
     // Secrets could not keep the key: it must be entered at every start
     Q_PROPERTY(bool secretsFailed READ secretsFailed NOTIFY secretsFailedChanged)
 
@@ -35,6 +40,7 @@ public:
     QVariantMap engine() const { return m_engine; }
     bool ready() const;
     QVariantMap player() const { return m_player; }
+    QVariantMap web() const { return m_web; }
     bool secretsFailed() const { return m_secretsFailed; }
 
     // Sends {"id": <returned id>, "cmd": cmd, ...args}; the answer arrives as reply(id, ...).
@@ -56,9 +62,23 @@ public:
     Q_INVOKABLE void previous();
     Q_INVOKABLE void seek(int positionMs);
 
+    // Library sign-in.
+    Q_INVOKABLE void setClientId(const QString &clientId);
+    Q_INVOKABLE void webLogin();
+    // The address the other device's browser ended on.
+    Q_INVOKABLE void webLoginPaste(const QString &url);
+    Q_INVOKABLE void webCancel();
+    Q_INVOKABLE void webLogout();
+    // Web API requests answered by webResult(id, …): returns the id, or -1.
+    Q_INVOKABLE int search(const QString &query, int offset = 0, const QString &types = QString());
+
 signals:
     void engineChanged();
     void playerChanged();
+    void webChanged();
+    void webResult(int id, bool ok, const QVariant &result, const QVariantMap &error);
+    // A failed request of the library sign-in (bad Client ID, bad pasted address …).
+    void webRequestFailed(const QVariantMap &error);
     void secretsFailedChanged();
     void reply(int id, bool ok, const QVariant &result, const QVariantMap &error);
     // Any event other than a reply, engine, player or the secret.
@@ -74,6 +94,9 @@ private:
     int m_nextId = 1;
     QVariantMap m_engine;
     QVariantMap m_player;
+    QVariantMap m_web;
+    // Requests whose failure goes to webRequestFailed.
+    QList<int> m_webRequests;
     bool m_secretsFailed = false;
 };
 

@@ -7,24 +7,96 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
+use std::sync::Arc;
+use std::time::Instant;
+
+use tokio::net::TcpListener;
+use tokio::task::AbortHandle;
+
+use crate::auth::{self, Pkce, Tokens};
 use crate::engine::{self, Paths, Version};
 use crate::error::CoreError;
 use crate::runtime::{Config, EventSink, Msg};
 use crate::soloist::{self, Daemon, Report};
+use crate::webapi::{User, WebApi};
 
 /// What survives a restart, kept by the bridge in Sailfish Secrets as one opaque JSON string.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+/// Unknown fields (the stored login of the librespot builds) make it unreadable on purpose.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Stored {
     /// The user's own Soloist API key (developer.spotify.com/dashboard/soloist).
-    api_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    api_key: Option<String>,
+    /// The user's own Developer Dashboard Client ID, for the Web API (library, search).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    web_refresh: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum WebState {
+    NoClientId,
+    SignedOut,
+    SigningIn,
+    /// Signed in; the profile may still be loading.
+    Ready,
+}
+
+impl WebState {
+    fn name(self) -> &'static str {
+        match self {
+            WebState::NoClientId => "noClientId",
+            WebState::SignedOut => "signedOut",
+            WebState::SigningIn => "signingIn",
+            WebState::Ready => "ready",
+        }
+    }
+}
+
+/// A sign-in in progress: what the code exchange needs.
+struct PendingLogin {
+    verifier: String,
+    state: String,
+    url: String,
+    /// The helper page for another device on the Wi-Fi (`http://<phone>:5589/<token>`).
+    helper_url: Option<String>,
+    listener: Option<AbortHandle>,
 }
 
 pub(crate) enum Internal {
-    Progress { received: u64, total: Option<u64> },
+    Progress {
+        received: u64,
+        total: Option<u64>,
+    },
     Installed(Result<Version, CoreError>),
     VersionRead(Result<Version, CoreError>),
-    Engine { generation: u64, report: Report },
+    Engine {
+        generation: u64,
+        report: Report,
+    },
+    /// The phone's browser came back with a code (or failed).
+    WebCode {
+        generation: u64,
+        result: Result<String, CoreError>,
+    },
+    /// Code exchanged for tokens (or failed).
+    WebTokens {
+        generation: u64,
+        result: Result<Tokens, CoreError>,
+    },
+    /// Spotify renewed the refresh token: store it.
+    WebRefresh(String),
+    WebProfile {
+        generation: u64,
+        result: Result<User, CoreError>,
+    },
+    /// The answer to a Web API request (`search` …), sent on as a `web` event.
+    WebResult {
+        id: Value,
+        result: Result<Value, CoreError>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -61,7 +133,7 @@ pub(crate) struct App {
     tx: UnboundedSender<Msg>,
     http: reqwest::Client,
     paths: Paths,
-    stored: Option<Stored>,
+    stored: Stored,
     state: EngineState,
     progress: f64,
     version: Option<Version>,
@@ -69,6 +141,14 @@ pub(crate) struct App {
     daemon: Option<Daemon>,
     generation: u64,
     player: soloist::State,
+    web: Option<WebApi>,
+    web_state: WebState,
+    web_generation: u64,
+    web_error: Option<CoreError>,
+    user: Option<User>,
+    login: Option<PendingLogin>,
+    /// Kept between sign-ins; an aborted listener task may still hold it a moment.
+    listener: Option<Arc<TcpListener>>,
 }
 
 fn str_arg<'a>(request: &'a Value, key: &str) -> Result<&'a str, CoreError> {
@@ -102,7 +182,7 @@ impl App {
             tx,
             http,
             paths: Paths::new(&config.data_dir, &config.cache_dir),
-            stored: None,
+            stored: Stored::default(),
             state: EngineState::Unknown,
             progress: 0.0,
             version: None,
@@ -110,6 +190,13 @@ impl App {
             daemon: None,
             generation: 0,
             player: soloist::State::default(),
+            web: None,
+            web_state: WebState::NoClientId,
+            web_generation: 0,
+            web_error: None,
+            user: None,
+            login: None,
+            listener: None,
         }
     }
 
@@ -181,6 +268,35 @@ impl App {
                 self.control("set_shuffle", json!({ "enabled": on }))
             }
             "setRepeat" => self.set_repeat(str_arg(request, "mode")?),
+            "webState" => Ok(self.web_json()),
+            "setClientId" => self.set_client_id(str_arg(request, "clientId")?),
+            "webLogin" => self.web_login(),
+            "webLoginPaste" => self.web_login_paste(str_arg(request, "url")?),
+            "webCancel" => {
+                self.web_cancel(None);
+                Ok(json!({}))
+            }
+            "webLogout" => {
+                self.web_logout();
+                Ok(json!({}))
+            }
+            // Answered by a `web` event with the same id.
+            "search" => {
+                let q = str_arg(request, "query")?.trim().to_owned();
+                if q.is_empty() {
+                    return Err(CoreError::new("badRequest", "empty query"));
+                }
+                let types = request
+                    .get("types")
+                    .and_then(Value::as_str)
+                    .unwrap_or("track,album,artist,playlist")
+                    .to_owned();
+                let offset = request.get("offset").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                self.web_request(id, move |api| async move {
+                    api.search(&q, &types, offset).await
+                })
+            }
             _ => Err(CoreError::new("unknownCommand", "unknown command")),
         }
     }
@@ -189,14 +305,15 @@ impl App {
 
     fn init(&mut self, secret: Option<&str>) {
         self.stored = match secret.map(serde_json::from_str::<Stored>) {
-            Some(Ok(s)) => Some(s),
+            Some(Ok(s)) => s,
             Some(Err(_)) => {
                 // Unreadable (e.g. the stored login of the librespot builds): start over.
                 self.emit(json!({ "event": "secret", "data": null }));
-                None
+                Stored::default()
             }
-            None => None,
+            None => Stored::default(),
         };
+        self.web_restore();
         if engine::arch().is_none() {
             self.fail(CoreError::new(
                 "engineUnsupported",
@@ -256,13 +373,9 @@ impl App {
                 "that does not look like a Soloist key",
             ));
         }
-        let stored = Stored {
-            api_key: key.to_owned(),
-        };
-        if self.stored.as_ref() != Some(&stored) {
-            let data = serde_json::to_string(&stored).expect("serializable");
-            self.emit(json!({ "event": "secret", "data": data }));
-            self.stored = Some(stored);
+        if self.stored.api_key.as_deref() != Some(key) {
+            self.stored.api_key = Some(key.to_owned());
+            self.save_stored();
         }
         log::info!("engine: key set");
         self.start_engine();
@@ -284,7 +397,7 @@ impl App {
                 return;
             }
         }
-        let Some(stored) = &self.stored else {
+        let Some(api_key) = self.stored.api_key.clone() else {
             self.state = EngineState::Stopped;
             self.emit_engine();
             return;
@@ -292,13 +405,9 @@ impl App {
         self.generation += 1;
         let generation = self.generation;
         let tx = self.tx.clone();
-        self.daemon = Some(Daemon::start(
-            self.paths.clone(),
-            stored.api_key.clone(),
-            move |report| {
-                let _ = tx.send(Msg::Internal(Internal::Engine { generation, report }));
-            },
-        ));
+        self.daemon = Some(Daemon::start(self.paths.clone(), api_key, move |report| {
+            let _ = tx.send(Msg::Internal(Internal::Engine { generation, report }));
+        }));
         self.state = EngineState::Starting;
         self.error = None;
         self.emit_engine();
@@ -325,8 +434,14 @@ impl App {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let _ = tokio::fs::remove_dir_all(&data).await;
         });
-        self.stored = None;
+        self.web_cancel(None);
+        self.web = None;
+        self.user = None;
+        self.web_error = None;
+        self.stored = Stored::default();
+        self.web_state = WebState::NoClientId;
         self.emit(json!({ "event": "secret", "data": null }));
+        self.emit_web();
         if self.paths.installed() {
             self.state = EngineState::Stopped;
         }
@@ -397,6 +512,277 @@ impl App {
         Ok(json!({}))
     }
 
+    // ---- library and search: the Web API with the user's own Client ID ----------------------
+
+    fn save_stored(&self) {
+        let data = if self.stored == Stored::default() {
+            Value::Null
+        } else {
+            json!(serde_json::to_string(&self.stored).expect("serializable"))
+        };
+        self.emit(json!({ "event": "secret", "data": data }));
+    }
+
+    fn make_api(&self, client_id: String, tokens: Tokens) -> WebApi {
+        let tx = self.tx.clone();
+        WebApi::new(self.http.clone(), client_id, tokens, move |refresh| {
+            let _ = tx.send(Msg::Internal(Internal::WebRefresh(refresh)));
+        })
+    }
+
+    /// At start: a stored refresh token signs in again without any page.
+    fn web_restore(&mut self) {
+        self.web_generation += 1;
+        self.web = None;
+        self.user = None;
+        self.web_error = None;
+        self.web_state = match (&self.stored.client_id, &self.stored.web_refresh) {
+            (None, _) => WebState::NoClientId,
+            (Some(_), None) => WebState::SignedOut,
+            (Some(cid), Some(refresh)) => {
+                let tokens = Tokens {
+                    access: String::new(),
+                    refresh: Some(refresh.clone()),
+                    // Expired: the first request renews it.
+                    expires_at: Instant::now(),
+                };
+                self.web = Some(self.make_api(cid.clone(), tokens));
+                self.load_profile();
+                WebState::Ready
+            }
+        };
+        self.emit_web();
+    }
+
+    fn load_profile(&self) {
+        let Some(api) = self.web.clone() else { return };
+        let tx = self.tx.clone();
+        let generation = self.web_generation;
+        tokio::spawn(async move {
+            let result = api.me().await;
+            let _ = tx.send(Msg::Internal(Internal::WebProfile { generation, result }));
+        });
+    }
+
+    fn set_client_id(&mut self, client_id: &str) -> Result<Value, CoreError> {
+        let client_id = client_id.trim();
+        if !auth::valid_client_id(client_id) {
+            return Err(CoreError::new("invalidClientId", "not a Client ID"));
+        }
+        if self.stored.client_id.as_deref() != Some(client_id) {
+            self.web_cancel(None);
+            self.stored.client_id = Some(client_id.to_owned());
+            // A refresh token belongs to the Client ID it was issued for.
+            self.stored.web_refresh = None;
+            self.save_stored();
+            self.web_restore();
+        }
+        Ok(json!({}))
+    }
+
+    /// Starts a sign-in: returns the page to open (here or on another device) and listens on
+    /// the phone for the browser's return.
+    fn web_login(&mut self) -> Result<Value, CoreError> {
+        let client_id = self
+            .stored
+            .client_id
+            .clone()
+            .ok_or_else(|| CoreError::new("invalidClientId", "no Client ID yet"))?;
+        self.web_cancel(None);
+        let listener = match &self.listener {
+            Some(l) => l.clone(),
+            None => {
+                let l = Arc::new(auth::bind_listener()?);
+                self.listener = Some(l.clone());
+                l
+            }
+        };
+        let pkce = Pkce::new();
+        let state = auth::random_state();
+        let url = auth::authorize_url(
+            &client_id,
+            auth::REDIRECT_URI,
+            auth::SCOPES,
+            &pkce.challenge,
+            &state,
+        );
+        self.web_generation += 1;
+        let generation = self.web_generation;
+        let tx = self.tx.clone();
+        let wait_state = state.clone();
+        // The helper page on the Wi-Fi, when the phone has a local address.
+        let token = auth::random_state()[..12].to_owned();
+        let helper_url =
+            auth::lan_ip().map(|ip| format!("http://{ip}:{}/{token}", auth::HELPER_PORT));
+        let helper_auth_url = url.clone();
+        let task = tokio::spawn(async move {
+            let helper = async {
+                match auth::bind_helper().await {
+                    Ok(l) => auth::serve_helper(&l, &token, &helper_auth_url, &wait_state).await,
+                    Err(e) => {
+                        log::warn!("sign-in helper: {}", e.message);
+                        std::future::pending().await
+                    }
+                }
+            };
+            let both = async {
+                tokio::select! {
+                    r = auth::wait_for_code(&listener, &wait_state) => r,
+                    r = helper => r,
+                }
+            };
+            let result = tokio::time::timeout(auth::LOGIN_TIMEOUT, both)
+                .await
+                .unwrap_or_else(|_| Err(CoreError::new("loginTimeout", "sign-in took too long")));
+            let _ = tx.send(Msg::Internal(Internal::WebCode { generation, result }));
+        });
+        self.login = Some(PendingLogin {
+            verifier: pkce.verifier,
+            state,
+            url: url.clone(),
+            helper_url,
+            listener: Some(task.abort_handle()),
+        });
+        self.web_state = WebState::SigningIn;
+        self.web_error = None;
+        log::info!("library: sign-in started");
+        self.emit_web();
+        Ok(json!({ "url": url }))
+    }
+
+    fn web_login_paste(&mut self, text: &str) -> Result<Value, CoreError> {
+        let login = self
+            .login
+            .as_ref()
+            .ok_or_else(|| CoreError::new("badPaste", "no sign-in in progress"))?;
+        let code = auth::parse_pasted(text, &login.state)?;
+        self.web_exchange(code);
+        Ok(json!({}))
+    }
+
+    fn web_exchange(&mut self, code: String) {
+        let (Some(login), Some(client_id)) = (self.login.as_mut(), self.stored.client_id.clone())
+        else {
+            return;
+        };
+        if let Some(l) = login.listener.take() {
+            l.abort();
+        }
+        let verifier = login.verifier.clone();
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        let generation = self.web_generation;
+        tokio::spawn(async move {
+            let result =
+                auth::exchange_code(&http, &client_id, auth::REDIRECT_URI, &code, &verifier).await;
+            let _ = tx.send(Msg::Internal(Internal::WebTokens { generation, result }));
+        });
+    }
+
+    fn web_signed_in(&mut self, tokens: Tokens) {
+        let Some(client_id) = self.stored.client_id.clone() else {
+            return;
+        };
+        self.login = None;
+        self.listener = None;
+        self.stored.web_refresh = tokens.refresh.clone();
+        self.save_stored();
+        self.web = Some(self.make_api(client_id, tokens));
+        self.web_state = WebState::Ready;
+        self.web_error = None;
+        log::info!("library: signed in");
+        self.load_profile();
+        self.emit_web();
+    }
+
+    /// Ends a sign-in in progress (with the reason, if it failed).
+    fn web_cancel(&mut self, error: Option<CoreError>) {
+        if let Some(mut login) = self.login.take() {
+            if let Some(l) = login.listener.take() {
+                l.abort();
+            }
+            self.web_generation += 1;
+            if let Some(e) = &error {
+                log::warn!("library: sign-in failed: {} ({})", e.kind, e.message);
+            }
+            self.web_error = error;
+            if self.web_state == WebState::SigningIn {
+                self.web_state = if self.stored.client_id.is_some() {
+                    WebState::SignedOut
+                } else {
+                    WebState::NoClientId
+                };
+            }
+            self.emit_web();
+        }
+    }
+
+    /// A refresh token Spotify no longer accepts: sign in again.
+    fn web_failed(&mut self, e: CoreError) {
+        log::warn!("library: {} ({})", e.kind, e.message);
+        if matches!(e.kind, "invalidGrant" | "invalidClient") {
+            self.web = None;
+            self.user = None;
+            self.stored.web_refresh = None;
+            self.save_stored();
+            self.web_state = WebState::SignedOut;
+        }
+        self.web_error = Some(e);
+    }
+
+    fn web_logout(&mut self) {
+        self.web_cancel(None);
+        self.web_generation += 1;
+        self.web = None;
+        self.user = None;
+        self.web_error = None;
+        if self.stored.web_refresh.take().is_some() {
+            self.save_stored();
+        }
+        self.web_state = if self.stored.client_id.is_some() {
+            WebState::SignedOut
+        } else {
+            WebState::NoClientId
+        };
+        self.emit_web();
+    }
+
+    /// Runs a Web API call in a task; the answer goes out as `{"event":"web","id":…}`.
+    fn web_request<F, Fut>(&self, id: Value, call: F) -> Result<Value, CoreError>
+    where
+        F: FnOnce(WebApi) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<Value, CoreError>> + Send,
+    {
+        let api = self
+            .web
+            .clone()
+            .ok_or_else(|| CoreError::new("webNotReady", "library not signed in"))?;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = call(api).await;
+            let _ = tx.send(Msg::Internal(Internal::WebResult { id, result }));
+        });
+        Ok(json!({ "pending": true }))
+    }
+
+    fn web_json(&self) -> Value {
+        json!({
+            "state": self.web_state.name(),
+            "clientId": self.stored.client_id,
+            "redirectUri": auth::REDIRECT_URI,
+            "user": self.user,
+            "loginUrl": self.login.as_ref().map(|l| l.url.clone()),
+            "helperUrl": self.login.as_ref().and_then(|l| l.helper_url.clone()),
+            "error": self.web_error.as_ref().map(CoreError::to_json),
+        })
+    }
+
+    fn emit_web(&self) {
+        let mut event = self.web_json();
+        event["event"] = json!("webState");
+        self.emit(event);
+    }
+
     // ---- internal messages -----------------------------------------------------------------
 
     pub fn internal(&mut self, msg: Internal) {
@@ -426,6 +812,56 @@ impl App {
                 if generation == self.generation {
                     self.engine_report(report);
                 }
+            }
+            Internal::WebCode { generation, result } => {
+                if generation == self.web_generation {
+                    match result {
+                        Ok(code) => self.web_exchange(code),
+                        Err(e) => self.web_cancel(Some(e)),
+                    }
+                }
+            }
+            Internal::WebTokens { generation, result } => {
+                if generation == self.web_generation {
+                    match result {
+                        Ok(tokens) => self.web_signed_in(tokens),
+                        Err(e) => self.web_cancel(Some(e)),
+                    }
+                }
+            }
+            Internal::WebRefresh(refresh) => {
+                if self.web.is_some() && self.stored.web_refresh.as_deref() != Some(&refresh) {
+                    self.stored.web_refresh = Some(refresh);
+                    self.save_stored();
+                }
+            }
+            Internal::WebProfile { generation, result } => {
+                if generation == self.web_generation {
+                    match result {
+                        Ok(user) => {
+                            log::info!("library: profile loaded");
+                            self.user = Some(user);
+                            self.web_error = None;
+                        }
+                        Err(e) => self.web_failed(e),
+                    }
+                    self.emit_web();
+                }
+            }
+            Internal::WebResult { id, result } => {
+                if let Err(e) = &result {
+                    if matches!(e.kind, "invalidGrant" | "invalidClient") {
+                        self.web_failed(e.clone());
+                        self.emit_web();
+                    }
+                }
+                let event = match result {
+                    Ok(r) => json!({ "event": "web", "id": id, "ok": true, "result": r }),
+                    Err(e) => {
+                        json!({ "event": "web", "id": id, "ok": false, "error": e.to_json() })
+                    }
+                };
+                self.emit(event);
             }
         }
     }
@@ -483,7 +919,7 @@ impl App {
             "progress": self.progress,
             "version": self.version.as_ref().map(|v| v.version.clone()),
             "expiresInDays": self.version.as_ref().map(|v| v.expires_in_days(engine::today())),
-            "hasKey": self.stored.is_some(),
+            "hasKey": self.stored.api_key.is_some(),
             "loggedIn": self.player.logged_in,
             "active": self.player.active,
             "deviceName": soloist::DEVICE_NAME,
@@ -594,13 +1030,61 @@ mod tests {
         let ev = events(&rx);
         let secret = ev.iter().find(|e| e["event"] == "secret").unwrap();
         let stored: Stored = serde_json::from_str(secret["data"].as_str().unwrap()).unwrap();
-        assert_eq!(stored.api_key, "spak_abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(
+            stored.api_key.as_deref(),
+            Some("spak_abcdefghijklmnopqrstuvwxyz")
+        );
         // Not installed: no engine run, but the key is known.
         let engine = ev.iter().rfind(|e| e["event"] == "engine").unwrap();
         assert_eq!(engine["state"], "missing");
         assert_eq!(
             app.handle(r#"{"id":4,"cmd":"engineState"}"#)["result"]["hasKey"],
             true
+        );
+    }
+
+    #[test]
+    fn library_sign_in_steps() {
+        let (mut app, rx) = app();
+        app.handle(
+            r#"{"id":1,"cmd":"init","secret":"{\"apiKey\":\"spak_abcdefghijklmnopqrstuvwxyz\"}"}"#,
+        );
+        let web = events(&rx)
+            .into_iter()
+            .rfind(|e| e["event"] == "webState")
+            .unwrap();
+        assert_eq!(web["state"], "noClientId");
+        assert_eq!(
+            app.handle(r#"{"id":2,"cmd":"webLogin"}"#)["error"]["kind"],
+            "invalidClientId"
+        );
+        assert_eq!(
+            app.handle(r#"{"id":3,"cmd":"setClientId","clientId":"nope"}"#)["error"]["kind"],
+            "invalidClientId"
+        );
+        let r = app.handle(
+            r#"{"id":4,"cmd":"setClientId","clientId":"0123456789abcdef0123456789abcdef"}"#,
+        );
+        assert_eq!(r["ok"], true);
+        let ev = events(&rx);
+        // Stored together with the Soloist key.
+        let secret = ev.iter().rfind(|e| e["event"] == "secret").unwrap();
+        let stored: Stored = serde_json::from_str(secret["data"].as_str().unwrap()).unwrap();
+        assert!(stored.api_key.is_some());
+        assert_eq!(
+            stored.client_id.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        let web = ev.iter().rfind(|e| e["event"] == "webState").unwrap();
+        assert_eq!(web["state"], "signedOut");
+        // Not signed in: no search, no paste.
+        assert_eq!(
+            app.handle(r#"{"id":5,"cmd":"search","query":"x"}"#)["error"]["kind"],
+            "webNotReady"
+        );
+        assert_eq!(
+            app.handle(r#"{"id":6,"cmd":"webLoginPaste","url":"x"}"#)["error"]["kind"],
+            "badPaste"
         );
     }
 

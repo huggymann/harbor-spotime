@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Signed in: what is playing, the Stage 2 player, engine status.
+// Signed in: what is playing, search and library sign-in, engine status.
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 
@@ -11,6 +11,12 @@ Page {
     readonly property var player: backend.player
     readonly property var track: player.track || null
     readonly property int daysLeft: engine.expiresInDays || 0
+    readonly property var web: backend.web
+    readonly property bool webReady: web.state === "ready"
+
+    function openSearch() {
+        pageStack.push(Qt.resolvedUrl(webReady ? "SearchPage.qml" : "LibrarySetupPage.qml"))
+    }
 
     RemorsePopup { id: remorse }
 
@@ -34,6 +40,11 @@ Page {
                 //% "Play a link"
                 text: qsTrId("spotime-he-player-test")
                 onClicked: pageStack.push(Qt.resolvedUrl("PlayerPage.qml"))
+            }
+            MenuItem {
+                //% "Search"
+                text: qsTrId("spotime-he-search")
+                onClicked: page.openSearch()
             }
         }
 
@@ -107,11 +118,43 @@ Page {
                 text: qsTrId("spotime-la-other-device")
             }
 
-            Button {
+            Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                //% "Play a link"
-                text: qsTrId("spotime-he-player-test")
-                onClicked: pageStack.push(Qt.resolvedUrl("PlayerPage.qml"))
+                spacing: Theme.paddingLarge
+                Button {
+                    //% "Search"
+                    text: qsTrId("spotime-he-search")
+                    onClicked: page.openSearch()
+                }
+                Button {
+                    //% "Play a link"
+                    text: qsTrId("spotime-he-player-test")
+                    onClicked: pageStack.push(Qt.resolvedUrl("PlayerPage.qml"))
+                }
+            }
+
+            SectionHeader {
+                //% "Library and search"
+                text: qsTrId("spotime-he-library-setup")
+            }
+            BackgroundItem {
+                width: parent.width
+                onClicked: pageStack.push(Qt.resolvedUrl("LibrarySetupPage.qml"))
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * x
+                    anchors.verticalCenter: parent.verticalCenter
+                    truncationMode: TruncationMode.Fade
+                    color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                    text: page.webReady
+                          ? (page.web.user
+                             //% "Signed in as %1"
+                             ? qsTrId("spotime-la-web-user").arg(page.web.user.name)
+                             //% "Signed in"
+                             : qsTrId("spotime-he-signed-in"))
+                          //% "Not set up yet: tap to set up"
+                          : qsTrId("spotime-la-web-not-set-up")
+                }
             }
 
             Label {

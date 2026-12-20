@@ -131,6 +131,45 @@ void Backend::seek(int positionMs)
     send(QStringLiteral("seek"), args);
 }
 
+void Backend::setClientId(const QString &clientId)
+{
+    QVariantMap args;
+    args.insert(QStringLiteral("clientId"), clientId.trimmed());
+    m_webRequests.append(send(QStringLiteral("setClientId"), args));
+}
+
+void Backend::webLogin()
+{
+    m_webRequests.append(send(QStringLiteral("webLogin")));
+}
+
+void Backend::webLoginPaste(const QString &url)
+{
+    QVariantMap args;
+    args.insert(QStringLiteral("url"), url.trimmed());
+    m_webRequests.append(send(QStringLiteral("webLoginPaste"), args));
+}
+
+void Backend::webCancel()
+{
+    send(QStringLiteral("webCancel"));
+}
+
+void Backend::webLogout()
+{
+    send(QStringLiteral("webLogout"));
+}
+
+int Backend::search(const QString &query, int offset, const QString &types)
+{
+    QVariantMap args;
+    args.insert(QStringLiteral("query"), query);
+    args.insert(QStringLiteral("offset"), qMax(0, offset));
+    if (!types.isEmpty())
+        args.insert(QStringLiteral("types"), types);
+    return send(QStringLiteral("search"), args);
+}
+
 // Core thread: copy the text and hand it to the GUI thread.
 void Backend::coreCallback(const char *json, void *userData)
 {
@@ -147,7 +186,19 @@ void Backend::onCoreMessage(const QByteArray &json)
         const int id = obj.value(QStringLiteral("id")).toInt(-1);
         const bool ok = obj.value(QStringLiteral("ok")).toBool();
         const QVariantMap error = obj.value(QStringLiteral("error")).toObject().toVariantMap();
+        if (m_webRequests.removeOne(id) && !ok)
+            emit webRequestFailed(error);
         emit reply(id, ok, obj.value(QStringLiteral("result")).toVariant(), error);
+    } else if (name == QLatin1String("webState")) {
+        m_web = obj.toVariantMap();
+        m_web.remove(QStringLiteral("event"));
+        emit webChanged();
+    } else if (name == QLatin1String("web")) {
+        // The answer to a Web API request (search …).
+        emit webResult(obj.value(QStringLiteral("id")).toInt(-1),
+                       obj.value(QStringLiteral("ok")).toBool(),
+                       obj.value(QStringLiteral("result")).toVariant(),
+                       obj.value(QStringLiteral("error")).toObject().toVariantMap());
     } else if (name == QLatin1String("engine")) {
         m_engine = obj.toVariantMap();
         m_engine.remove(QStringLiteral("event"));

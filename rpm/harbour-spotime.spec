@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 Name:       harbour-spotime
 Summary:    Unofficial music streaming client for Sailfish OS
-Version:    0.3.0
+Version:    0.4.0
 Release:    1
 License:    GPLv3
 URL:        https://github.com/huggymann/harbor-spotime
@@ -59,6 +59,9 @@ desktop-file-install --delete-original --dir %{buildroot}%{_datadir}/application
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Sun Dec 20 2026 Spotime contributors - 0.4.0-1
+- Stage 3a: library sign-in with own Client ID (helper page on the Wi-Fi), search, play results
+
 * Sun Dec 20 2026 Spotime contributors - 0.3.0-1
 - Stage 2 rebuilt on Spotify Soloist: engine download, own key, pairing, player
 
