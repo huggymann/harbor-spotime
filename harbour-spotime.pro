@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 TARGET = harbour-spotime
 
-VERSION = 0.8.1
+VERSION = 0.9.1
 DEFINES += APP_VERSION=\\\"$$VERSION\\\"
 
 # id-based translations (qsTrId) like Jolla's apps; the base .ts holds the English (//% comments).

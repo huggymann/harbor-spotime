@@ -78,6 +78,15 @@ Page {
         anchors.fill: parent
         contentHeight: column.height + Theme.paddingLarge
 
+        PullDownMenu {
+            visible: backend.web.state === "ready"
+            MenuItem {
+                //% "Play on…"
+                text: qsTrId("spotime-me-devices")
+                onClicked: pageStack.push(Qt.resolvedUrl("DevicesPage.qml"))
+            }
+        }
+
         Column {
             id: column
             width: parent.width
@@ -182,6 +191,25 @@ Page {
                 wrapMode: Text.Wrap
                 color: Theme.secondaryHighlightColor
                 text: page.track ? [page.track.artists, page.track.album].filter(function(t) { return t }).join(" · ") : ""
+            }
+
+            Label {
+                visible: !!page.track && page.player.active === false
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.secondaryHighlightColor
+                //% "Playing on another device."
+                text: qsTrId("spotime-la-other-device")
+            }
+            Button {
+                visible: !!page.track && page.player.active === false
+                anchors.horizontalCenter: parent.horizontalCenter
+                //% "Play on this phone"
+                text: qsTrId("spotime-bt-play-here")
+                onClicked: backend.send("playHere")
             }
 
             Slider {

@@ -194,7 +194,7 @@ Instead Spotime checks the CDN twice a day with a HEAD request (ETag, Last-Modif
 download), fetches a newer build in the background on Wi-Fi (in the last week also on mobile
 data, ~13 MB) and uses it from the next app start (≤ 3 days left: at the next pause).
 
-### Stage 6 — Polish
+### Stage 6 — Polish (0.9.1: Connect and German tested on the phone)
 - Spotify Connect: show other devices, hand playback over (Web API `/me/player/devices`,
   transfer).
 - German translation (`translations/harbour-spotime-de.ts`, lupdate/lrelease in the build), icons
@@ -243,7 +243,7 @@ OpenRepos takes uploaded RPMs and is installed through Storeman.
   cargo's MSRV-aware resolver, `scripts/test-core.sh` also runs with 1.75.
 - More architectures: armv7hl next to aarch64 (Soloist has arm32); i486 builds but says
   "engine not offered for this device" (no 32-bit x86 Soloist).
-- GitHub Actions: on a tag `vX.Y.Z`, build the RPMs in the coderus SDK image (aarch64,
+- GitHub Actions (written: `.github/workflows/build.yml`, not yet run): on a tag `vX.Y.Z`, build the RPMs in the coderus SDK image (aarch64,
   armv7hl, i486), run the core tests, attach the RPMs to the release; changelog from the spec.
 - Versioning: 1.0.0 for the first public release; tags match the spec's Version.
 

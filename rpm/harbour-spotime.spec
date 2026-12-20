@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 Name:       harbour-spotime
 Summary:    Unofficial music streaming client for Sailfish OS
-Version:    0.8.1
+Version:    0.9.1
 Release:    1
 License:    GPLv3
 URL:        https://github.com/huggymann/harbor-spotime
@@ -64,6 +64,13 @@ desktop-file-install --delete-original --dir %{buildroot}%{_datadir}/application
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Sun Dec 20 2026 Spotime contributors - 0.9.1-1
+- Log line when the engine is up to date; storage size shows its value reliably
+
+* Sun Dec 20 2026 Spotime contributors - 0.9.0-1
+- Stage 6: play on other Spotify Connect devices and back (player pull-down menu)
+- German translation
+
 * Sun Dec 20 2026 Spotime contributors - 0.8.1-1
 - Engine updates itself in the background (twice-daily check, Wi-Fi download)
 - New home page (search, library, offline), settings hold engine, account and about

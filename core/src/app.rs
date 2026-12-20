@@ -496,6 +496,27 @@ impl App {
                 self.web_request(id, move |api| async move { api.save(&uri, saved).await })
             }
             "playContext" => self.play_context(request),
+            "devices" => {
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                self.web_request(id, |api| async move { api.devices().await })
+            }
+            "transfer" => {
+                let device = str_arg(request, "device")?.to_owned();
+                if device.is_empty() || device.len() > 128 {
+                    return Err(CoreError::new("badRequest", "bad device id"));
+                }
+                self.local = None;
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                self.web_request(id, move |api| async move { api.transfer(&device).await })
+            }
+            // Back to this phone: Soloist takes over as the active device and keeps playing.
+            "playHere" => {
+                if self.saver_blocks(&[], true) {
+                    return Err(Self::saver_error());
+                }
+                self.daemon()?.command("activate", json!({}));
+                Ok(json!({}))
+            }
             _ => Err(CoreError::new("unknownCommand", "unknown command")),
         }
     }
@@ -625,6 +646,7 @@ impl App {
                 // Same build as installed: remember its tag for the next checks.
                 engine::save_tag(&self.paths, &remote.tag);
             }
+            log::info!("engine: up to date");
             return;
         }
         log::info!("engine: a newer build is available, downloading in the background");

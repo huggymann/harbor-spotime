@@ -382,6 +382,23 @@ impl WebApi {
         Ok(json!({ "uri": uri, "saved": saved }))
     }
 
+    /// The user's Spotify Connect devices (phones, computers, speakers …).
+    pub async fn devices(&self) -> Result<Value, CoreError> {
+        Ok(parse_devices(&self.get("/me/player/devices", &[]).await?))
+    }
+
+    /// Moves playback to another device; it keeps playing there.
+    pub async fn transfer(&self, device_id: &str) -> Result<Value, CoreError> {
+        self.request(
+            reqwest::Method::PUT,
+            "/me/player",
+            &[],
+            Some(&json!({ "device_ids": [device_id], "play": true })),
+        )
+        .await?;
+        Ok(json!({ "transferred": device_id }))
+    }
+
     /// Starts playback on the Connect device called `device` (Spotime's engine): a context
     /// (album, playlist, artist) or a list of track URIs, optionally from `offset_uri`.
     pub async fn play_on(
@@ -411,6 +428,29 @@ impl WebApi {
         .await?;
         Ok(json!({ "started": true }))
     }
+}
+
+/// `GET /me/player/devices` → `[{id, name, type, active, volume, restricted}]`.
+pub(crate) fn parse_devices(v: &Value) -> Value {
+    let list: Vec<Value> = v["devices"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|d| d["id"].is_string())
+                .map(|d| {
+                    json!({
+                        "id": d["id"],
+                        "name": d["name"].as_str().unwrap_or(""),
+                        "type": d["type"].as_str().unwrap_or("Unknown"),
+                        "active": d["is_active"].as_bool().unwrap_or(false),
+                        "volume": d["volume_percent"],
+                        "restricted": d["is_restricted"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "devices": list })
 }
 
 /// Library and list pages.
@@ -559,6 +599,17 @@ mod tests {
         let other = parse_playlist(&json!({"uri":"spotify:playlist:q","name":"Theirs",
             "owner":{"display_name":"Bob"},"images":[],"items":{"total":50}}));
         assert_eq!(other["itemsHidden"], true);
+    }
+
+    #[test]
+    fn device_list() {
+        let d = parse_devices(&json!({"devices":[
+            {"id":"1","name":"Laptop","type":"Computer","is_active":true,"volume_percent":40},
+            {"id":null,"name":"Broken"}]}));
+        let list = d["devices"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["active"], true);
+        assert_eq!(list[0]["type"], "Computer");
     }
 
     #[test]

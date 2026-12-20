@@ -87,20 +87,22 @@ Page {
                 text: qsTrId("spotime-se-storage")
             }
             ComboBox {
+                id: cacheBox
                 //% "Size"
                 label: qsTrId("spotime-la-cache-size")
                 //% "Changing it restarts the playback engine."
                 description: qsTrId("spotime-la-cache-size-desc")
-                currentIndex: {
-                    var sizes = page.settings.cacheSizes || []
-                    return Math.max(0, sizes.indexOf(page.settings.cacheMb))
-                }
                 menu: ContextMenu {
                     Repeater {
                         model: page.settings.cacheSizes || []
                         MenuItem {
                             text: page.gb(modelData)
                             onClicked: page.set({ cacheMb: modelData })
+                            // The index can only be set once the item exists.
+                            Component.onCompleted: {
+                                if (modelData === page.settings.cacheMb)
+                                    cacheBox.currentIndex = index
+                            }
                         }
                     }
                 }

@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Core checks and RPMs for every push and pull request; a tag vX.Y.Z also makes a GitHub release
+# with the RPMs. Uses the same Docker scripts as local builds (scripts/test-core.sh,
+# scripts/sdk-build.sh). Soloist is never part of the build: the app downloads it from Spotify.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rpms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the spec version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          spec=$(sed -n 's/^Version: *//p' rpm/harbour-spotime.spec)
+          pro=$(sed -n 's/^VERSION = //p' harbour-spotime.pro)
+          tag=${GITHUB_REF_NAME#v}
+          echo "tag $tag, spec $spec, pro $pro"
+          [ "$tag" = "$spec" ] && [ "$tag" = "$pro" ]
+
+      # The Sailfish SDK image is about 22 GB unpacked; the runner's preinstalled toolchains
+      # make room for it.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          docker system prune -af >/dev/null
+          df -h /
+
+      - name: Build the SDK image
+        run: docker build --build-arg SFOS_VERSION=5.1.0.11 -t harbor-spotime-sdk:5.1.0.11 scripts/sdk
+
+      - name: Core checks (fmt, clippy, tests)
+        run: scripts/test-core.sh
+
+      - name: Build RPMs
+        run: scripts/sdk-build.sh aarch64 armv7hl i486
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpms
+          path: RPMS/*.rpm
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: rpms
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpms
+          path: RPMS
+
+      # Release notes: the newest %changelog entry of the spec, plus the install hint.
+      - name: Release notes
+        run: |
+          awk '/^%changelog/{c=1;next} c&&/^\*/{n++} c&&n==1&&!/^\*/' rpm/harbour-spotime.spec \
+            | sed '/^$/d' > notes.md
+          cat >> notes.md <<'EOF'
+
+          Install on the phone (aarch64 for most current devices, armv7hl for older 32-bit ones):
+          `devel-su pkcon install-local harbour-spotime-<version>.<arch>.rpm`
+
+          Unofficial app, not affiliated with Spotify. Needs Spotify Premium. The playback engine
+          (Spotify Soloist) is not included; the app downloads it from Spotify. The i486 package
+          builds for the emulator only: Spotify offers no engine for 32-bit x86.
+          EOF
+          cat notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" RPMS/*.rpm \
+            --repo "$GITHUB_REPOSITORY" --title "Spotime ${GITHUB_REF_NAME#v}" --notes-file notes.md
