@@ -108,21 +108,6 @@ developer app of your own (Spotify gives these out per person):
    easiest: Spotime shows an address for it.
 </details>
 
-## ✈️ Offline playing
-
-> [!NOTE]
-> Spotime **does not download** songs. Spotify's engine has no downloads, and Spotime does not
-> work around that.
-
-What it does instead: when you listen to a song **to the end** on the phone, the engine keeps
-it in its cache (1–16 GB, you choose). Such songs:
-
-- play again without internet,
-- carry a ✓ mark in lists and show up under **Available offline**,
-- are the only ones played in **offline mode**, so nothing streams over mobile data.
-
-Tip: listen to an album at home on Wi-Fi, and it is with you on the train.
-
 ## ❓ FAQ
 
 <details>
