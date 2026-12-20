@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+X-Nemo-Application-Type=silica-qt5
+Icon=harbour-spotime
+Exec=harbour-spotime
+Name=Spotime
+Comment=Unofficial music streaming client
+
+[X-Sailjail]
+Permissions=Internet;Audio;Secrets
+OrganizationName=org.spotime
+ApplicationName=harbour-spotime
