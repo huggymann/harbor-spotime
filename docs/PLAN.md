@@ -243,7 +243,7 @@ OpenRepos takes uploaded RPMs and is installed through Storeman.
   cargo's MSRV-aware resolver, `scripts/test-core.sh` also runs with 1.75.
 - More architectures: armv7hl next to aarch64 (Soloist has arm32); i486 builds but says
   "engine not offered for this device" (no 32-bit x86 Soloist).
-- GitHub Actions (written: `.github/workflows/build.yml`, not yet run): on a tag `vX.Y.Z`, build the RPMs in the coderus SDK image (aarch64,
+- GitHub Actions (built: `ci.yml`, `release.yml`, `advisories.yml`, docs/release.md): on a tag `vX.Y.Z`, build the RPMs in the coderus SDK image (aarch64,
   armv7hl, i486), run the core tests, attach the RPMs to the release; changelog from the spec.
 - Versioning: 1.0.0 for the first public release; tags match the spec's Version.
 

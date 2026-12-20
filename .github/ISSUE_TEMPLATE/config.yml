@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+blank_issues_enabled: false
+contact_links:
+  - name: Sailfish OS forum
+    url: https://forum.sailfishos.org/
+    about: Questions about Sailfish OS in general

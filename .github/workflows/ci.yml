@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# On every push to main and every pull request (unless only Markdown changed): the core checks on
+# the runner, then the RPMs for all three architectures in the Sailfish SDK image, each looked
+# into by scripts/check-package.sh (never any part of Spotify's engine inside). The release
+# workflow calls this as its gate and publishes the RPMs it built.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A called run belongs to the release; only standalone runs replace their predecessor.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Rust build output from the cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: checks-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: checks-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Format, lints, tests
+        env:
+          CARGO_INCREMENTAL: 0
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: cargo-audit from the cache
+        id: audit-bin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.2-ubuntu-24.04
+      - name: Install cargo-audit
+        if: steps.audit-bin.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --locked --version 0.22.2
+      - name: Known vulnerabilities in the crates (RustSec)
+        run: cargo audit
+      - name: Version, spec and changelog agree
+        run: scripts/release-version.sh
+
+  rpm:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, armv7hl, i486]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The SDK image is about 22 GB unpacked; the runner's preinstalled toolchains make room.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          docker system prune -af >/dev/null
+          df -h / | tail -1
+      - name: Sailfish SDK image (base pinned by digest in scripts/sdk/Dockerfile)
+        run: docker build --build-arg SFOS_VERSION=5.1.0.11 -t harbor-spotime-sdk:5.1.0.11 scripts/sdk
+      - name: Rust build output from the cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/cargo-home
+            target/*-unknown-linux-*
+          key: rpm-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rpm-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Build
+        run: scripts/sdk-build.sh ${{ matrix.arch }}
+      - name: Look inside the package
+        run: scripts/check-package.sh RPMS/harbour-spotime-*.${{ matrix.arch }}.rpm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpm-${{ matrix.arch }}
+          path: RPMS/harbour-spotime-*.${{ matrix.arch }}.rpm
+          if-no-files-found: error

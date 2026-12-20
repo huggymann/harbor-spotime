@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# cargo audit every week too, not only on pushes: an advisory published while the repository is
+# quiet would otherwise wait for the next push. (GitHub pauses schedules after 60 days without
+# activity; Dependabot alerts in the repository settings cover the same from GitHub's side.)
+name: Advisories
+
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.22.2
+      - name: Known vulnerabilities in the crates (RustSec)
+        run: cargo audit

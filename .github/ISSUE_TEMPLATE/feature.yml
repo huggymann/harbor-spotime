@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Feature request
+description: An idea for Spotime
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Some things are not possible: downloading songs (Spotify's engine has no downloads, and
+        Spotime will not work around that), lossless or quality settings, or anything the Spotify
+        Web API does not offer to developer apps.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Spotime to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help you?

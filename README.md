@@ -8,7 +8,7 @@ An unofficial, native music streaming client for Sailfish OS, for **Spotify Prem
 > allow apps to include it). You need Spotify Premium and your own Soloist key. There are no
 > downloads; offline playing uses the engine's own cache. Made with AI assistance.
 
-[![build](https://github.com/huggymann/harbor-spotime/actions/workflows/build.yml/badge.svg)](https://github.com/huggymann/harbor-spotime/actions/workflows/build.yml)
+[![CI](https://github.com/huggymann/harbor-spotime/actions/workflows/ci.yml/badge.svg)](https://github.com/huggymann/harbor-spotime/actions/workflows/ci.yml)
 
 **Status:** beta, tested on an Xperia 10 III with Sailfish OS 5.1. See [docs/PLAN.md](docs/PLAN.md).
 
@@ -75,8 +75,8 @@ scripts/deploy.sh <phone-ip>
 
 or copy the RPM to the phone and open it in the File Browser.
 
-Every push builds the RPMs on GitHub Actions (`.github/workflows/build.yml`); a tag `vX.Y.Z`
-(matching the spec's `Version`) publishes them as a release.
+Every push to `main` runs the checks and builds the RPMs on GitHub Actions
+(`.github/workflows/ci.yml`); a tag `vX.Y.Z` makes a release ([docs/release.md](docs/release.md)).
 
 ## Licence
 

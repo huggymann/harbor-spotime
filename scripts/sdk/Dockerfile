@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Sailfish OS platform SDK (coderus) + the Rust toolchain librespot needs.
-# SFOS ships Rust 1.75; librespot 0.8 needs >= 1.85, so we bring our own via rustup.
+# Sailfish OS platform SDK (coderus) + our Rust toolchain (rust-toolchain.toml).
+# SFOS ships Rust 1.75; we build with a newer one via rustup (Chum builds will need 1.75, PLAN 7b).
 # The SDK userland is 32-bit x86, hence the i686 host toolchain.
 ARG SFOS_VERSION=5.1.0.11
-FROM coderus/sailfishos-platform-sdk:${SFOS_VERSION}
+# Pinned by digest so every build (local and CI) starts from exactly this image. To move to a new
+# image: docker pull it, then docker image inspect <image> --format '{{json .RepoDigests}}'.
+ARG SDK_DIGEST=sha256:941990a92686ac55448df02cb353f6f757d36b5c895b327908c9bb713ac3de22
+FROM coderus/sailfishos-platform-sdk:${SFOS_VERSION}@${SDK_DIGEST}
 ARG SFOS_VERSION
 
 ARG RUST_VERSION=1.95.0

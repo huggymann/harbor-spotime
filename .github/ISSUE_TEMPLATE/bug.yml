@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Bug report
+description: Something in Spotime does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please **never paste keys, tokens, Client IDs, e-mail addresses or
+        sign-in links** here: this page is public. Spotime is unofficial; problems with Spotify
+        itself (account, Premium, the Soloist key page) belong to Spotify.
+  - type: input
+    id: version
+    attributes:
+      label: Spotime version
+      description: Settings → About
+      placeholder: "0.9.1"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Phone and Sailfish OS version
+      placeholder: "Xperia 10 III, Sailfish OS 5.1.0.11"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Tap …
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (optional)
+      description: |
+        Close the app, start it in a terminal on the phone with
+        `sailjail -p harbour-spotime.desktop /usr/bin/harbour-spotime` and paste the lines around
+        the problem. Spotime does not log keys or names, but please look over it before posting.
+      render: text
