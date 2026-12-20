@@ -68,6 +68,7 @@ desktop-file-install --delete-original --dir %{buildroot}%{_datadir}/application
 - First public release: search, library, player, queue, lock screen and headset
   controls, Spotify Connect devices, offline playing from the engine cache, offline
   mode, engine self-update, English and German
+- Plugging in headphones no longer pauses playback (only unplugging does)
 - RPMs for aarch64, armv7hl and i486 (emulator) built on GitHub Actions
 
 * Sun Dec 20 2026 Spotime contributors - 0.9.1-1

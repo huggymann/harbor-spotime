@@ -11,8 +11,12 @@ namespace {
 const QString kRouteService = QStringLiteral("org.nemomobile.Route.Manager");
 const QString kRoutePath = QStringLiteral("/org/nemomobile/Route/Manager");
 const QString kRouteInterface = QStringLiteral("org.nemomobile.Route.Manager");
-// Bit 0 of a route type: an output device (speaker, headset …), not an input.
+// Route type bits, as the Route Manager sends them (seen on an Xperia 10 III, SFOS 5.1): 0x1 an
+// output (speaker, headset …), 0x2 an input, 0x4 built in, 0x8 wired, 0x2000000 available,
+// 0x8000000 active. Most signals only announce what is available (plugging in a headset also
+// announces "speaker" as available); only an active output means the sound now goes there.
 const quint32 kOutput = 0x1;
+const quint32 kActive = 0x8000000;
 
 bool isSpeaker(const QString &device)
 {
@@ -34,10 +38,12 @@ AudioPolicy::AudioPolicy(QObject *parent)
 
 void AudioPolicy::onRouteChanged(const QString &device, quint32 type)
 {
-    if (!(type & kOutput))
+    if (!(type & kOutput) || !(type & kActive))
         return;
     const bool wasExternal = !m_output.isEmpty() && !isSpeaker(m_output);
     m_output = device;
+    // Back to the phone's own speaker from headphones, a headset or Bluetooth: pause, as other
+    // players do, instead of playing out loud.
     if (wasExternal && isSpeaker(device))
         emit unplugged();
 }
