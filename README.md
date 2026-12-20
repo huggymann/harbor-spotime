@@ -10,7 +10,7 @@ An unofficial, native music streaming client for Sailfish OS, for **Spotify Prem
 
 [![CI](https://github.com/huggymann/harbor-spotime/actions/workflows/ci.yml/badge.svg)](https://github.com/huggymann/harbor-spotime/actions/workflows/ci.yml)
 
-**Status:** beta, tested on an Xperia 10 III with Sailfish OS 5.1. See [docs/PLAN.md](docs/PLAN.md).
+**Status:** 1.0, tested on an Xperia 10 III with Sailfish OS 5.1. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features
 
