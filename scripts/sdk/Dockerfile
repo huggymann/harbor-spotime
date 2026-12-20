@@ -3,9 +3,10 @@
 # SFOS ships Rust 1.75; we build with a newer one via rustup (Chum builds will need 1.75, PLAN 7b).
 # The SDK userland is 32-bit x86, hence the i686 host toolchain.
 ARG SFOS_VERSION=5.1.0.11
-# Pinned by digest so every build (local and CI) starts from exactly this image. To move to a new
-# image: docker pull it, then docker image inspect <image> --format '{{json .RepoDigests}}'.
-ARG SDK_DIGEST=sha256:941990a92686ac55448df02cb353f6f757d36b5c895b327908c9bb713ac3de22
+# Pinned by digest so every build (local and CI) starts from exactly this image: the digest
+# Docker Hub serves for the tag (hub.docker.com → coderus/sailfishos-platform-sdk → tag), checked
+# 2026-12-20; an older local pull of the same tag can carry a digest the registry no longer has.
+ARG SDK_DIGEST=sha256:31ba115546972af3630f4690acc204a4e09701358ae39be1883ca70e0eadda86
 FROM coderus/sailfishos-platform-sdk:${SFOS_VERSION}@${SDK_DIGEST}
 ARG SFOS_VERSION
 

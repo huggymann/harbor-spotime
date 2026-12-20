@@ -208,7 +208,7 @@ data, ~13 MB) and uses it from the next app start (≤ 3 days left: at the next 
 
 **You test:** daily use for a week.
 
-### Stage 7 — Publish: GitHub, then Chum and OpenRepos
+### Stage 7 — Publish: GitHub, then Chum, OpenRepos and the Jolla Store
 Facts found (2026-12-20): Chum builds from source on the Sailfish OBS (build.sailfishos.org)
 without network access; it builds i486, armv7hl and aarch64 against the current releases; OBS
 has **Rust 1.75** (`rust`/`cargo` 1.75.0 from Jolla), we build with 1.95 today; OBS kills builds
@@ -265,8 +265,45 @@ OpenRepos takes uploaded RPMs and is installed through Storeman.
 - App page (description, screenshots, disclaimer, link to GitHub), upload the aarch64 and
   armv7hl RPMs of each release; same version as GitHub and Chum.
 
+7e — Jolla Store (Harbour):
+Facts found (2026-12-20): Jolla's validator (`rpmvalidation`, in our SDK image) on 0.9.1
+passes package name, QML imports (Silica, Amber.Mpris, Sailfish.Secrets), desktop file, icons,
+sandboxing (Internet, Audio, Secrets) and RPATH. It fails on two points only:
+`libresourceqt5` is not an allowed library, and `Requires: libatomic.so.1` (for Soloist) is not
+allowed. Harbour allows `libaudioresource.so.1` (Jolla's C library for the same audio
+resource), QtDBus, private libraries in `/usr/share/harbour-spotime/lib`, and
+`__requires_exclude` ([FAQ](https://harbour.jolla.com/faq),
+[Allowed APIs](https://docs.sailfishos.org/Develop/Apps/Harbour/Allowed_APIs/)). The rules say
+nothing about an app downloading and starting a program, or about unofficial clients of a web
+service; Jolla's QA reviews every submission and may decline it (Terms §4).
+- Ask first, build second:
+  - Ask Jolla (harbour support, or the Sailfish forum) whether an app may download
+    Spotify's own engine from Spotify at the user's request and run it as a subprocess in the
+    app's sandbox. A "no" ends 7e; Chum and OpenRepos stay.
+  - Spotify's side (same check as 7a): Soloist and Developer Terms for an app in a store, the
+    name "Spotime", no Spotify logo.
+  - A privacy policy page (Jolla Terms §3): what goes to Spotify, nothing to anyone else,
+    what stays on the phone.
+- A Store build of the same tree (`CONFIG+=store`, `%bcond_with store`, one RPM per arch for
+  the Store, the GitHub/Chum builds unchanged):
+  - Audio resource through `libaudioresource` instead of `libresourceqt5`. To test on the
+    phone: volume keys still reach the music volume, pause on call and on unplugging still
+    work, with the resource held by the app's own process (libaudioresource has no way to
+    name Soloist's process).
+  - Ship `libatomic.so.1` from the target sysroot in `/usr/share/harbour-spotime/lib` (GCC
+    runtime library exception), start Soloist with that directory in `LD_LIBRARY_PATH`;
+    `__requires_exclude` for it, `__provides_exclude_from` for the lib dir.
+  - Check that PulseAudio's MainVolume2 (peer D-Bus) and the Route Manager (system bus)
+    are reachable without extra privileges inside the Store's sandbox. If not: the volume
+    follows the app's own slider, and unplug detection falls back to libaudioresource's loss.
+  - CI: build the Store flavour too and run `rpmvalidation` on it (`scripts/validate-rpm.sh`),
+    so a disallowed library shows on the push that adds it.
+- Submit at harbour.jolla.com: Jolla developer account, the aarch64/armv7hl/i486 RPMs, title,
+  description with the disclaimer, screenshots, the privacy policy link. Every new binary goes
+  through Jolla's QA again; the version must rise each time.
+
 **You test:** install from GitHub (Harpoon/RPM), later from Chum (Chum GUI) and from Storeman
-(OpenRepos) on the phone; update from one version to the next keeps sign-in and offline list.
+(OpenRepos) and the Jolla Store on the phone; update from one version to the next keeps sign-in and offline list.
 
 ---
 
