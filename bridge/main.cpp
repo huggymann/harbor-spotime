@@ -10,11 +10,11 @@
 
 int main(int argc, char *argv[])
 {
-    // PulseAudio reads these into the stream properties of librespot's output: the name in the
-    // volume UI, and the role the Sailfish audio policy routes and ducks by.
-    qputenv("PULSE_PROP_application.name", "Spotime");
+    // PulseAudio reads these into the stream properties of the engine's output (Soloist inherits
+    // the environment). Role "x-maemo" is the one Sailfish's media volume (keys, Settings)
+    // controls; with "music" the stream stays at 100 % (see x-maemo-stream-restore.table).
     qputenv("PULSE_PROP_application.icon_name", "harbour-spotime");
-    qputenv("PULSE_PROP_media.role", "music");
+    qputenv("PULSE_PROP_media.role", "x-maemo");
     qputenv("PULSE_PROP_stream.description", "Music");
 
     QScopedPointer<QGuiApplication> app(SailfishApp::application(argc, argv));

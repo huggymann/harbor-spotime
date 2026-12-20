@@ -152,6 +152,82 @@ pub fn extract_binary(tar_gz: &[u8]) -> Result<Vec<u8>, CoreError> {
 }
 
 /// Downloads the current build and installs it; `progress(received, total)`.
+/// What Spotify's CDN says about the current build, without downloading it (HEAD).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Remote {
+    /// ETag (or Last-Modified) of the archive: changes with every new build.
+    pub tag: String,
+    /// Days since 1970 of Last-Modified, if given.
+    pub day: Option<i64>,
+}
+
+fn tag_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .get("etag")
+        .or_else(|| headers.get("last-modified"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim_matches('"').to_owned())
+}
+
+/// "Fri, 18 Dec 2026 18:29:13 GMT" → days since 1970.
+pub fn http_day(date: &str) -> Option<i64> {
+    let parts: Vec<&str> = date.split_whitespace().collect();
+    let (d, mon, y) = match parts.as_slice() {
+        [_, d, mon, y, ..] => (d, mon, y),
+        _ => return None,
+    };
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let m = months.iter().position(|x| x == mon)? as u32 + 1;
+    Some(days_from_civil(y.parse().ok()?, m, d.parse().ok()?))
+}
+
+pub async fn remote(http: &reqwest::Client) -> Result<Remote, CoreError> {
+    let url = download_url()
+        .ok_or_else(|| CoreError::new("engineUnsupported", "no engine for this CPU"))?;
+    let resp = http
+        .head(&url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(CoreError::new(
+            "http",
+            format!("engine check answered {}", resp.status().as_u16()),
+        ));
+    }
+    let headers = resp.headers();
+    Ok(Remote {
+        tag: tag_of(headers).unwrap_or_default(),
+        day: headers
+            .get("last-modified")
+            .and_then(|v| v.to_str().ok())
+            .and_then(http_day),
+    })
+}
+
+/// The tag of the installed build (saved next to it).
+pub fn installed_tag(paths: &Paths) -> Option<String> {
+    std::fs::read_to_string(paths.binary.with_extension("tag"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn save_tag(paths: &Paths, tag: &str) {
+    let _ = std::fs::write(paths.binary.with_extension("tag"), tag);
+}
+
+/// Whether the CDN has a build newer than the installed one.
+pub fn is_newer(remote: &Remote, installed_tag: Option<&str>, installed_day: i64) -> bool {
+    match installed_tag {
+        Some(tag) => !remote.tag.is_empty() && remote.tag != tag,
+        // Installed before tags were kept: compare dates (a day of slack for time zones).
+        None => remote.day.map(|d| d > installed_day + 1).unwrap_or(false),
+    }
+}
+
 pub async fn install(
     http: &reqwest::Client,
     paths: &Paths,
@@ -172,6 +248,7 @@ pub async fn install(
         ));
     }
     let total = resp.content_length();
+    let tag = tag_of(resp.headers());
     let mut body = Vec::with_capacity(total.unwrap_or(16 << 20) as usize);
     while let Some(chunk) = resp.chunk().await? {
         body.extend_from_slice(&chunk);
@@ -196,6 +273,9 @@ pub async fn install(
     match version {
         Ok(v) => {
             tokio::fs::rename(&fresh, &paths.binary).await.map_err(io)?;
+            if let Some(t) = &tag {
+                save_tag(paths, t);
+            }
             log::info!("engine: installed {}", v.version);
             Ok(v)
         }
@@ -209,6 +289,21 @@ pub async fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_check() {
+        let day = http_day("Fri, 18 Dec 2026 18:29:13 GMT").unwrap();
+        assert_eq!(day, days_from_civil(2026, 12, 18));
+        let r = Remote {
+            tag: "abc".into(),
+            day: Some(day),
+        };
+        assert!(!is_newer(&r, Some("abc"), day));
+        assert!(is_newer(&r, Some("old"), day));
+        assert!(!is_newer(&r, None, day));
+        assert!(is_newer(&r, None, day - 5));
+        assert_eq!(http_day("nonsense"), None);
+    }
 
     #[test]
     fn version_line() {

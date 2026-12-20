@@ -140,20 +140,28 @@ screen off; close and reopen (no new pairing); mobile data away from Wi-Fi; the 
 
 3a ✅ 2026-12-20: sign-in (paste of the final address), search and play work on the phone.
 
+3b ✅ 2026-12-20 (0.5.0): library, playlist/album/artist pages, play from a song, likes, more results.
+
 **You test (3a):** set up the Client ID, sign in via the helper page, search, play a song, an
 album and a playlist from the results; restart the app — still signed in.
 **You test (3b):** open a playlist and play from the 5th song; like a song and see it in
 Spotify on another device.
 
 ### Stage 4 — Full player
-- Own queue: play next, add to queue, shuffle, repeat, continue the context (album/playlist).
-- Player page (art, title, controls, seek), mini-player bar on all pages, cover actions.
-- MPRIS: lock screen, headset and Bluetooth buttons; keeps playing with the window closed.
-- Pause on call / headphones unplugged (PulseAudio role + policy).
-- Settings: quality 96/160/320 kbit/s, normalisation.
+- Queue from Soloist (`queue_changed`, `get_queue`): "Up next" on the player page, "Add to
+  queue" on songs. Soloist offers no jump to a queue position and no clearing.
+- Shuffle, repeat (off → album/playlist → song) on the player page.
+- Mini-player bar on all pages (ApplicationWindow.bottomMargin), cover actions.
+- MPRIS (Amber.Mpris): lock screen, events view, headset and Bluetooth buttons.
+- Pause when a call or another player takes the audio (resource policy) and when the output
+  falls back to the speaker (route manager: headphones unplugged, Bluetooth gone).
+- Dropped: quality and normalisation settings; Soloist has no such options.
 
-**You test:** a whole album with the phone locked; headset buttons; a call in between;
-unplug headphones.
+**You test:** a whole album with the phone locked; lock-screen and headset buttons; a call in
+between; unplug headphones; queue a song and see it under "Up next".
+
+✅ 2026-12-20 (0.6.2): lock screen, Bluetooth buttons, queue (swipe), mini-player work. Pause on
+call / unplug not yet confirmed.
 
 ### Stage 5 — Offline playing (from the engine's cache)
 Goal: songs you have already listened to keep playing without network (no downloads; the user
@@ -164,24 +172,101 @@ Soloist's own behaviour — we use it as it is and never bypass its protection.
   an app restart, and the next day). The result decides the rest of this stage.
   ✅ 2026-12-20 (0.4.0): already played songs replay without internet. Still to check in
   Stage 5: after an app restart offline, and the next day.
-- If cached songs play offline:
-  - Cache size setting (e.g. 1–16 GB, default 4 GB) and "clear cache" in Settings.
-  - Spotime remembers what you played (URI, title, artist, cover; local SQLite, no audio) and
-    shows "Played recently — available offline" when there is no network; tapping plays it
-    from the cache. Albums/playlists you listened to completely are listed as such.
-  - Offline mode in the UI: no network → library/search pages show the offline list instead
-    of errors; a song that is not cached shows "Not available offline".
-  - Data saver: setting "Stream only on Wi-Fi" — on mobile data only cached songs are started.
-- If they do not: offline playing is not possible with Soloist; the plan says so plainly and
-  points to Spotify's Android app (Android App Support) for trips.
+- Built (0.7.0):
+  - "Available offline" = played to the end on this phone (Spotime's played list, local JSON:
+    title, artist, small cover; no audio). Marks (✓) on song lists, "7 of 12 songs available
+    offline" on albums and playlists.
+  - Offline mode (switch) and "offline mode on mobile data": only songs available offline
+    start; Spotify's autoplay of other songs is paused at once. Spotime plays such lists song
+    after song itself (Soloist has no list without the network).
+  - Without network the app opens if the engine was signed in before.
+  - Settings: storage size 1–16 GB (Soloist `--cache-size`), clear storage, forget played list.
+- Not built, on purpose: "make an album available offline" without listening, seeking through
+  songs, or playing them silently in the background. Spotify counts those as plays (artificial
+  streams), and it would work around Soloist having no downloads. Songs become available
+  offline only by listening to them (screen off on Wi-Fi is fine).
 
-### Stage 6 — Polish and release
-- Spotify Connect: show other devices, hand playback over.
-- About page (disclaimer, licences, credits), German translation, icons.
-- Builds for aarch64 + armv7hl (+ i486 for the emulator); GitHub release installable via Harpoon.
-- Security/logging review (no tokens, e-mails or titles in logs).
+### Engine updates (built in 0.8.1)
+Soloist builds stop working 90 days after their build date (exit code 10); Spotify gives no
+reason, no release schedule and no update API. Patching or extending the expiry is out: the
+developer terms forbid modifying the platform's software, and it would be circumvention.
+Instead Spotime checks the CDN twice a day with a HEAD request (ETag, Last-Modified; no
+download), fetches a newer build in the background on Wi-Fi (in the last week also on mobile
+data, ~13 MB) and uses it from the next app start (≤ 3 days left: at the next pause).
 
-**You test:** install a release from GitHub; daily use for a week.
+### Stage 6 — Polish
+- Spotify Connect: show other devices, hand playback over (Web API `/me/player/devices`,
+  transfer).
+- German translation (`translations/harbour-spotime-de.ts`, lupdate/lrelease in the build), icons
+  86/108/128/172 px plus SVG.
+- Pause on call / unplugged headphones confirmed on the phone (open from Stage 4).
+- Security review:
+  - Logs: no tokens, keys, e-mails, user or track names.
+  - Soloist's WebSocket on 127.0.0.1 has no authentication. Other apps on the phone could
+    reach it, since Sailjail shares the network: document it, keep the port random.
+  - The sign-in helper on port 5589 only runs during sign-in, behind a random path.
+
+**You test:** daily use for a week.
+
+### Stage 7 — Publish: GitHub, then Chum and OpenRepos
+Facts found (2026-12-20): Chum builds from source on the Sailfish OBS (build.sailfishos.org)
+without network access; it builds i486, armv7hl and aarch64 against the current releases; OBS
+has **Rust 1.75** (`rust`/`cargo` 1.75.0 from Jolla), we build with 1.95 today; OBS kills builds
+after 30 minutes; Chum metadata sits in the spec's `%description`
+([GettingStarted](https://github.com/sailfishos-chum/main/blob/main/GettingStarted.md),
+[Metadata](https://github.com/sailfishos-chum/main/blob/main/Metadata.md),
+[Rust on OBS](https://forum.sailfishos.org/t/building-cargo-rust-software-on-community-obs/19409)).
+OpenRepos takes uploaded RPMs and is installed through Storeman.
+
+7a — Ready for the public (repo stays private until done):
+- Legal and naming:
+  - README with a clear disclaimer: unofficial, not affiliated with Spotify; needs Premium,
+    a free Soloist key and a free developer app per user.
+  - Read the Spotify Developer Terms and the Design/branding guidelines again for public
+    distribution: personal-tier apps, attribution rules vs. our "no Spotify logo" rule, the
+    name "Spotime". Decide before 7c.
+  - Soloist is never shipped: the app downloads it from Spotify (as today).
+- Licences:
+  - LICENSE (GPL-3.0-only) and SPDX headers everywhere.
+  - Third-party licences of all Rust crates (cargo-about → `THIRD-PARTY-LICENSES`, shipped in
+    the RPM and shown in Settings → About).
+  - Spec `License:` in rpmlint's accepted format.
+- Clean history: secret scan over all commits (gitleaks); no phone IPs, keys or personal data;
+  commits under the GitHub noreply address.
+- User docs: install guide (RPM, libatomic), Soloist key, developer app and redirect URI,
+  pairing, offline mode, known limits (expiry, offline only after listening, 10 search
+  results, playlist songs only for own playlists). Screenshots.
+- AI disclosure: Chum asks for `AIRating`/`AINote`; state honestly how the app was made.
+
+7b — GitHub releases:
+- Rust 1.75 compatible: `rust-version = "1.75"` in Cargo.toml, lockfile re-resolved with
+  cargo's MSRV-aware resolver, `scripts/test-core.sh` also runs with 1.75.
+- More architectures: armv7hl next to aarch64 (Soloist has arm32); i486 builds but says
+  "engine not offered for this device" (no 32-bit x86 Soloist).
+- GitHub Actions: on a tag `vX.Y.Z`, build the RPMs in the coderus SDK image (aarch64,
+  armv7hl, i486), run the core tests, attach the RPMs to the release; changelog from the spec.
+- Versioning: 1.0.0 for the first public release; tags match the spec's Version.
+
+7c — SailfishOS:Chum:
+- `rpm/harbour-spotime.spec` builds offline on OBS:
+  - Vendored crates: `cargo vendor --locked` → `vendor.tar.xz` as Source1, cargo config as
+    Source2.
+  - `cargo build --offline --release -j1`, with `--target` set for scratchbox2 and the SB2
+    linker fix.
+  - No rustup; BuildRequires rust/cargo from OBS. Our Docker build uses the same spec path.
+- Chum metadata block in `%description`: Title, Type desktop-application, Categories (Audio,
+  AudioVideo, Player), Custom: Repo, PackageIcon (SVG), Screenshots, Links (Homepage, Help,
+  Bugtracker), AIRating/AINote.
+- OBS: home project with sailfishos:latest repos for the 3 architectures, `_service`
+  (tar_git) pinned to the release tag, no webhooks → build → "Submit package" to
+  sailfishos:chum:testing → after testing, to sailfishos:chum.
+
+7d — OpenRepos:
+- App page (description, screenshots, disclaimer, link to GitHub), upload the aarch64 and
+  armv7hl RPMs of each release; same version as GitHub and Chum.
+
+**You test:** install from GitHub (Harpoon/RPM), later from Chum (Chum GUI) and from Storeman
+(OpenRepos) on the phone; update from one version to the next keeps sign-in and offline list.
 
 ---
 

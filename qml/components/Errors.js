@@ -67,6 +67,10 @@ function text(error) {
     case "loginTimeout": return qsTrId("spotime-la-err-login-timeout")
     //% "Spotime could not wait for the sign-in: %1"
     case "listenFailed": return qsTrId("spotime-la-err-listen-failed").arg(error.message || "")
+    //% "This phone is not listed as a Spotify device yet. Wait a moment and try again."
+    case "deviceNotFound": return qsTrId("spotime-la-err-device-not-found")
+    //% "Offline mode: only songs available offline play. Switch it off in the pulley menu or Settings."
+    case "offlineOnly": return qsTrId("spotime-la-err-offline-only")
     default:
         //% "Something went wrong: %1"
         return qsTrId("spotime-la-err-other").arg(error.message || error.kind)

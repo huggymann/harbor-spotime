@@ -93,6 +93,10 @@ pub(crate) fn item(kind: &str, v: &Value) -> Option<Value> {
             v["owner"]["display_name"].as_str().unwrap_or("").to_owned(),
             image(&v["images"], 300),
         ),
+        "episode" => (
+            v["show"]["name"].as_str().unwrap_or("").to_owned(),
+            image(&v["images"], 300),
+        ),
         _ => return None,
     };
     Some(json!({
@@ -180,21 +184,37 @@ impl WebApi {
         Ok(s.tokens.access.clone())
     }
 
-    /// GET `path` (below /v1) with query pairs; JSON back. One renewal on 401, one wait on a
-    /// short 429.
+    /// GET `path` (below /v1) with query pairs; JSON back.
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, CoreError> {
+        self.request(reqwest::Method::GET, path, query, None).await
+    }
+
+    /// Any method; JSON back (`null` for an empty answer). One renewal on 401, one wait on a
+    /// short 429.
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Value, CoreError> {
         let mut renewed = false;
         let mut waited = false;
         loop {
             let access = self.access(false).await?;
-            let resp = self
+            let mut req = self
                 .http
-                .get(format!("{API}{path}"))
+                .request(method.clone(), format!("{API}{path}"))
                 .query(query)
                 .bearer_auth(&access)
-                .timeout(Duration::from_secs(20))
-                .send()
-                .await?;
+                .timeout(Duration::from_secs(20));
+            req = match body {
+                Some(b) => req.json(b),
+                // Spotify wants a length on bodiless PUT/DELETE.
+                None if method != reqwest::Method::GET => req.header("content-length", "0"),
+                None => req,
+            };
+            let resp = req.send().await?;
             let status = resp.status().as_u16();
             let retry_after = resp
                 .headers()
@@ -203,6 +223,7 @@ impl WebApi {
                 .and_then(|v| v.parse::<u64>().ok());
             let body = resp.bytes().await?;
             match status {
+                200..=299 if body.iter().all(u8::is_ascii_whitespace) => return Ok(Value::Null),
                 200..=299 => {
                     return serde_json::from_slice(&body)
                         .map_err(|_| CoreError::new("badResponse", "unexpected answer"))
@@ -244,6 +265,222 @@ impl WebApi {
             .await?;
         Ok(parse_search(&v))
     }
+
+    /// One page of the user's library: `playlists`, `albums`, `tracks` (liked songs) or
+    /// `recent` (recently played, one page only).
+    pub async fn library(&self, section: &str, offset: u32) -> Result<Value, CoreError> {
+        let page = |path: &'static str| {
+            let q = [("limit", PAGE.to_string()), ("offset", offset.to_string())];
+            async move { self.get(path, &q).await }
+        };
+        Ok(match section {
+            "playlists" => parse_page(&page("/me/playlists").await?, offset, |e| {
+                item("playlist", e)
+            }),
+            "albums" => parse_page(&page("/me/albums").await?, offset, |e| {
+                item("album", &e["album"])
+            }),
+            "tracks" => parse_page(&page("/me/tracks").await?, offset, |e| {
+                item("track", &e["track"])
+            }),
+            "recent" => {
+                let v = self
+                    .get("/me/player/recently-played", &[("limit", PAGE.to_string())])
+                    .await?;
+                parse_recent(&v)
+            }
+            _ => return Err(CoreError::new("badRequest", "unknown library section")),
+        })
+    }
+
+    /// A playlist: header and the first page on `offset` 0, else just the next page. Spotify
+    /// lists the songs of the user's own playlists only; others come back without items.
+    pub async fn playlist(&self, id: &str, offset: u32) -> Result<Value, CoreError> {
+        if offset == 0 {
+            let v = self.get(&format!("/playlists/{id}"), &[]).await?;
+            return Ok(parse_playlist(&v));
+        }
+        let v = self
+            .get(
+                &format!("/playlists/{id}/items"),
+                &[
+                    ("limit", PAGE.to_string()),
+                    ("offset", offset.to_string()),
+                    ("additional_types", "track,episode".to_owned()),
+                ],
+            )
+            .await?;
+        Ok(parse_page(&v, offset, playlist_entry))
+    }
+
+    /// An album: header and tracks (album tracks carry no cover; the album's is used).
+    pub async fn album(&self, id: &str, offset: u32) -> Result<Value, CoreError> {
+        let album = self.get(&format!("/albums/{id}"), &[]).await?;
+        let cover = image(&album["images"], 300);
+        let tracks = if offset == 0 {
+            album["tracks"].clone()
+        } else {
+            self.get(
+                &format!("/albums/{id}/tracks"),
+                &[("limit", PAGE.to_string()), ("offset", offset.to_string())],
+            )
+            .await?
+        };
+        let mut out = parse_page(&tracks, offset, |t| {
+            let mut row = item("track", t)?;
+            row["image"] = json!(cover);
+            row["album"] = album["name"].clone();
+            Some(row)
+        });
+        out["header"] = item("album", &album).unwrap_or(Value::Null);
+        Ok(out)
+    }
+
+    /// An artist: header and albums/singles (Spotify no longer offers top tracks).
+    pub async fn artist(&self, id: &str, offset: u32) -> Result<Value, CoreError> {
+        let albums = self
+            .get(
+                &format!("/artists/{id}/albums"),
+                &[
+                    ("include_groups", "album,single".to_owned()),
+                    ("limit", ARTIST_PAGE.to_string()),
+                    ("offset", offset.to_string()),
+                ],
+            )
+            .await?;
+        let mut out = parse_page(&albums, offset, |a| item("album", a));
+        if offset == 0 {
+            let artist = self.get(&format!("/artists/{id}"), &[]).await?;
+            out["header"] = item("artist", &artist).unwrap_or(Value::Null);
+        }
+        Ok(out)
+    }
+
+    /// Whether each URI is in the user's library (liked songs, saved albums …).
+    pub async fn contains(&self, uris: &[String]) -> Result<Value, CoreError> {
+        // At most 40 URIs per call.
+        let mut saved = Vec::with_capacity(uris.len());
+        for chunk in uris.chunks(40) {
+            let v = self
+                .get("/me/library/contains", &[("uris", chunk.join(","))])
+                .await?;
+            let flags = v.as_array().cloned().unwrap_or_default();
+            saved.extend((0..chunk.len()).map(|i| flags.get(i).cloned().unwrap_or(json!(false))));
+        }
+        Ok(json!({ "uris": uris, "saved": saved }))
+    }
+
+    /// Adds a URI to the library or removes it.
+    pub async fn save(&self, uri: &str, saved: bool) -> Result<Value, CoreError> {
+        let method = if saved {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.request(method, "/me/library", &[("uris", uri.to_owned())], None)
+            .await?;
+        Ok(json!({ "uri": uri, "saved": saved }))
+    }
+
+    /// Starts playback on the Connect device called `device` (Spotime's engine): a context
+    /// (album, playlist, artist) or a list of track URIs, optionally from `offset_uri`.
+    pub async fn play_on(
+        &self,
+        device: &str,
+        context: Option<&str>,
+        uris: &[String],
+        offset_uri: Option<&str>,
+    ) -> Result<Value, CoreError> {
+        let devices = self.get("/me/player/devices", &[]).await?;
+        let id = find_device(&devices, device)
+            .ok_or_else(|| CoreError::new("deviceNotFound", "engine not listed as a device"))?;
+        let mut body = json!({});
+        match context {
+            Some(c) => body["context_uri"] = json!(c),
+            None => body["uris"] = json!(uris),
+        }
+        if let Some(o) = offset_uri {
+            body["offset"] = json!({ "uri": o });
+        }
+        self.request(
+            reqwest::Method::PUT,
+            "/me/player/play",
+            &[("device_id", id)],
+            Some(&body),
+        )
+        .await?;
+        Ok(json!({ "started": true }))
+    }
+}
+
+/// Library and list pages.
+const PAGE: u32 = 50;
+const ARTIST_PAGE: u32 = 20;
+
+/// A Spotify paging object → `{items, total, offset, next}` (`next`: offset of the next page,
+/// or null).
+fn parse_page(v: &Value, offset: u32, row: impl Fn(&Value) -> Option<Value>) -> Value {
+    let raw = v["items"].as_array().cloned().unwrap_or_default();
+    let items: Vec<Value> = raw.iter().filter_map(&row).collect();
+    let total = v["total"].as_u64().unwrap_or(0);
+    let end = u64::from(offset) + raw.len() as u64;
+    let next = if !raw.is_empty() && (end < total || (total == 0 && !v["next"].is_null())) {
+        json!(end)
+    } else {
+        Value::Null
+    };
+    json!({ "items": items, "total": total, "offset": offset, "next": next })
+}
+
+/// A playlist entry: the track is under `item` since Feb 2026 (`track` before).
+fn playlist_entry(e: &Value) -> Option<Value> {
+    let t = if e["item"].is_object() {
+        &e["item"]
+    } else {
+        &e["track"]
+    };
+    let kind = t["type"].as_str().unwrap_or("track");
+    item(kind, t)
+}
+
+pub(crate) fn parse_playlist(v: &Value) -> Value {
+    let page = if v["items"].is_object() {
+        &v["items"]
+    } else {
+        &v["tracks"]
+    };
+    let mut out = parse_page(page, 0, playlist_entry);
+    out["header"] = item("playlist", v).unwrap_or(Value::Null);
+    // Songs of playlists the user does not own are withheld (still playable as a whole).
+    out["itemsHidden"] = json!(!page["items"].is_array());
+    out
+}
+
+/// Recently played: newest first, each song once.
+pub(crate) fn parse_recent(v: &Value) -> Value {
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<Value> = v["items"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| item("track", &e["track"]))
+                .filter(|row| seen.insert(row["uri"].as_str().unwrap_or("").to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "items": items, "total": items.len(), "offset": 0, "next": null })
+}
+
+/// The id of the device named `name`, preferring the active one.
+pub(crate) fn find_device(v: &Value, name: &str) -> Option<String> {
+    let list = v["devices"].as_array()?;
+    let mut ours = list.iter().filter(|d| d["name"].as_str() == Some(name));
+    let all: Vec<&Value> = ours.by_ref().collect();
+    all.iter()
+        .find(|d| d["is_active"].as_bool() == Some(true))
+        .or_else(|| all.first())
+        .and_then(|d| d["id"].as_str())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -297,5 +534,41 @@ mod tests {
         );
         assert_eq!(api_error(401, b"").kind, "unauthorized");
         assert_eq!(api_error(429, b"").kind, "rateLimited");
+    }
+
+    #[test]
+    fn pages() {
+        let v = json!({"items":[{"track":{"uri":"spotify:track:a","name":"A","artists":[{"name":"X"}],
+            "album":{"name":"Al","images":[]},"duration_ms":1000}}],"total":3,"next":"…"});
+        let p = parse_page(&v, 0, |e| item("track", &e["track"]));
+        assert_eq!(p["items"][0]["title"], "A");
+        assert_eq!(p["next"], 1);
+        let last = parse_page(&v, 2, |e| item("track", &e["track"]));
+        assert!(last["next"].is_null());
+    }
+
+    #[test]
+    fn playlists() {
+        let own = parse_playlist(&json!({"uri":"spotify:playlist:p","name":"Mine",
+            "owner":{"display_name":"Ann"},"images":[],
+            "items":{"items":[{"item":{"type":"track","uri":"spotify:track:a","name":"A",
+                "artists":[],"album":{"images":[]}}},{"item":null}],"total":2}}));
+        assert_eq!(own["header"]["title"], "Mine");
+        assert_eq!(own["items"].as_array().unwrap().len(), 1);
+        assert_eq!(own["itemsHidden"], false);
+        let other = parse_playlist(&json!({"uri":"spotify:playlist:q","name":"Theirs",
+            "owner":{"display_name":"Bob"},"images":[],"items":{"total":50}}));
+        assert_eq!(other["itemsHidden"], true);
+    }
+
+    #[test]
+    fn recent_and_devices() {
+        let t = json!({"uri":"spotify:track:a","name":"A","artists":[],"album":{"images":[]}});
+        let r = parse_recent(&json!({"items":[{"track":t},{"track":t}]}));
+        assert_eq!(r["items"].as_array().unwrap().len(), 1);
+        let d = json!({"devices":[{"id":"1","name":"Laptop","is_active":true},
+            {"id":"2","name":"Spotime","is_active":false},{"id":"3","name":"Spotime","is_active":true}]});
+        assert_eq!(find_device(&d, "Spotime").as_deref(), Some("3"));
+        assert_eq!(find_device(&d, "Phone"), None);
     }
 }

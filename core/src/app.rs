@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,6 +17,7 @@ use tokio::task::AbortHandle;
 use crate::auth::{self, Pkce, Tokens};
 use crate::engine::{self, Paths, Version};
 use crate::error::CoreError;
+use crate::offline::{self, History, LocalList, Settings};
 use crate::runtime::{Config, EventSink, Msg};
 use crate::soloist::{self, Daemon, Report};
 use crate::webapi::{User, WebApi};
@@ -92,6 +94,20 @@ pub(crate) enum Internal {
         generation: u64,
         result: Result<User, CoreError>,
     },
+    /// Time to look for a newer engine build.
+    UpdateCheck,
+    UpdateRemote(Result<engine::Remote, CoreError>),
+    /// A newer engine build was installed in the background.
+    Updated(Result<Version, CoreError>),
+    /// A cover of a played song was saved for offline use.
+    CoverSaved {
+        uri: String,
+        file: PathBuf,
+    },
+    /// The engine's cache was emptied: start it again.
+    CacheCleared,
+    /// Starting a context through the Web API failed: play this with Soloist alone.
+    PlayFallback(Option<String>),
     /// The answer to a Web API request (`search` …), sent on as a `web` event.
     WebResult {
         id: Value,
@@ -149,6 +165,20 @@ pub(crate) struct App {
     login: Option<PendingLogin>,
     /// Kept between sign-ins; an aborted listener task may still hold it a moment.
     listener: Option<Arc<TcpListener>>,
+    // Offline playing (Stage 5).
+    settings: Settings,
+    settings_path: PathBuf,
+    history: History,
+    history_path: PathBuf,
+    covers: PathBuf,
+    /// A list Spotime plays song after song itself (offline).
+    local: Option<LocalList>,
+    online: bool,
+    mobile: bool,
+    // Engine updates in the background (builds expire 90 days after their build date).
+    update_timer: bool,
+    updating: bool,
+    restart_pending: bool,
 }
 
 fn str_arg<'a>(request: &'a Value, key: &str) -> Result<&'a str, CoreError> {
@@ -156,6 +186,37 @@ fn str_arg<'a>(request: &'a Value, key: &str) -> Result<&'a str, CoreError> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| CoreError::new("badRequest", format!("missing {key}")))
+}
+
+/// Queue entries asked from the engine (broadcasts carry 10).
+const QUEUE_LIMIT: u64 = 50;
+
+fn offset_arg(request: &Value) -> u32 {
+    request
+        .get("offset")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(100_000) as u32
+}
+
+/// `spotify:<kind>:<id>` from a link or URI.
+fn canonical_uri(input: &str) -> Result<String, CoreError> {
+    let (kind, id) = soloist::split_link(input)?;
+    Ok(format!("spotify:{kind}:{id}"))
+}
+
+/// A list of 1–100 URIs.
+fn uri_list(request: &Value, key: &str) -> Result<Vec<String>, CoreError> {
+    let list = request
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| CoreError::new("badRequest", format!("{key} missing")))?;
+    if list.is_empty() || list.len() > 100 {
+        return Err(CoreError::new("badRequest", format!("1–100 {key}")));
+    }
+    list.iter()
+        .map(|v| canonical_uri(v.as_str().unwrap_or("")))
+        .collect()
 }
 
 fn u64_arg(request: &Value, key: &str) -> Result<u64, CoreError> {
@@ -197,6 +258,17 @@ impl App {
             user: None,
             login: None,
             listener: None,
+            settings: Settings::load(&Path::new(&config.data_dir).join("settings.json")),
+            settings_path: Path::new(&config.data_dir).join("settings.json"),
+            history: History::load(&Path::new(&config.data_dir).join("history.json")),
+            history_path: Path::new(&config.data_dir).join("history.json"),
+            covers: Path::new(&config.cache_dir).join("covers"),
+            local: None,
+            online: true,
+            mobile: false,
+            update_timer: false,
+            updating: false,
+            restart_pending: false,
         }
     }
 
@@ -250,8 +322,96 @@ impl App {
             }
             "pause" => self.control("pause", json!({})),
             "resume" => self.play(None).map(|_| json!({})),
-            "next" => self.control("skip_next", json!({})),
-            "previous" => self.control("skip_prev", json!({})),
+            "settings" => Ok(self.settings.to_json()),
+            "setSettings" => self.set_settings(request),
+            "cacheUsage" => {
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                let cache = self.paths.cache.clone();
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let bytes = tokio::task::spawn_blocking(move || offline::dir_size(&cache))
+                        .await
+                        .unwrap_or(0);
+                    let result = Ok(json!({ "bytes": bytes }));
+                    let _ = tx.send(Msg::Internal(Internal::WebResult { id, result }));
+                });
+                Ok(json!({ "pending": true }))
+            }
+            "clearCache" => self.clear_cache(),
+            "history" => {
+                let only = request
+                    .get("onlyComplete")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                Ok(self.history.page(only))
+            }
+            "forgetHistory" => {
+                self.history.clear();
+                self.history.save(&self.history_path);
+                Ok(json!({}))
+            }
+            "playList" => self.play_list(request),
+            "offlineStatus" => {
+                let uris: Vec<String> = request
+                    .get("uris")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(json!({ "uris": uris, "offline": self.history.status(&uris) }))
+            }
+            "network" => {
+                let before = self.offline_only();
+                self.online = request
+                    .get("online")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                self.mobile = request
+                    .get("mobile")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if before != self.offline_only() {
+                    self.emit_engine();
+                }
+                Ok(json!({}))
+            }
+            "next" => {
+                if self.local.is_some() {
+                    let uri = self
+                        .local
+                        .as_mut()
+                        .and_then(|l| l.advance().map(str::to_owned));
+                    self.play_local(uri);
+                    Ok(json!({}))
+                } else {
+                    self.control("skip_next", json!({}))
+                }
+            }
+            "queue" => self.control("get_queue", json!({ "limit": QUEUE_LIMIT })),
+            "addToQueue" => {
+                let uri = canonical_uri(str_arg(request, "uri")?)?;
+                if !uri.starts_with("spotify:track:") {
+                    return Err(CoreError::new("badLink", "only songs can be queued"));
+                }
+                self.control("add_to_queue", json!({ "uri": uri }))
+            }
+            "previous" => {
+                if self.local.is_some() && self.player.position_now(soloist::now_ms()) < 3000 {
+                    let uri = self
+                        .local
+                        .as_mut()
+                        .and_then(|l| l.back().map(str::to_owned));
+                    self.play_local(uri);
+                    Ok(json!({}))
+                } else if self.local.is_some() {
+                    self.control("seek", json!({ "position_ms": 0 }))
+                } else {
+                    self.control("skip_prev", json!({}))
+                }
+            }
             "seek" => self.control(
                 "seek",
                 json!({ "position_ms": u64_arg(request, "positionMs")? }),
@@ -297,7 +457,374 @@ impl App {
                     api.search(&q, &types, offset).await
                 })
             }
+            "library" => {
+                let section = str_arg(request, "section")?.to_owned();
+                let offset = offset_arg(request);
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                self.web_request(
+                    id,
+                    move |api| async move { api.library(&section, offset).await },
+                )
+            }
+            "playlist" | "album" | "artist" => {
+                let (kind, item) = soloist::split_link(str_arg(request, "uri")?)?;
+                if kind != cmd {
+                    return Err(CoreError::new("badLink", "wrong kind of link"));
+                }
+                let offset = offset_arg(request);
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                self.web_request(id, move |api| async move {
+                    match kind.as_str() {
+                        "playlist" => api.playlist(&item, offset).await,
+                        "album" => api.album(&item, offset).await,
+                        _ => api.artist(&item, offset).await,
+                    }
+                })
+            }
+            "libraryContains" => {
+                let uris = uri_list(request, "uris")?;
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                self.web_request(id, move |api| async move { api.contains(&uris).await })
+            }
+            "librarySave" => {
+                let uri = canonical_uri(str_arg(request, "uri")?)?;
+                let saved = request
+                    .get("saved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                self.web_request(id, move |api| async move { api.save(&uri, saved).await })
+            }
+            "playContext" => self.play_context(request),
             _ => Err(CoreError::new("unknownCommand", "unknown command")),
+        }
+    }
+
+    /// Plays an album/playlist/artist, or a list of songs, from a given song: through the Web
+    /// API on the engine's Connect device (Soloist itself only starts a URI from the top).
+    /// Falls back to Soloist with the song alone (or the context) if that fails.
+    fn play_context(&mut self, request: &Value) -> Result<Value, CoreError> {
+        let context = request
+            .get("context")
+            .and_then(Value::as_str)
+            .map(canonical_uri)
+            .transpose()?;
+        let uris = match request.get("uris") {
+            Some(_) => uri_list(request, "uris")?,
+            None => Vec::new(),
+        };
+        let offset = request
+            .get("offset")
+            .and_then(Value::as_str)
+            .map(canonical_uri)
+            .transpose()?;
+        if context.is_none() && uris.is_empty() {
+            return Err(CoreError::new("badRequest", "nothing to play"));
+        }
+        if self.saver_blocks(&uris, context.is_some()) {
+            return Err(Self::saver_error());
+        }
+        self.local = None;
+        let fallback = offset
+            .clone()
+            .or_else(|| {
+                context
+                    .clone()
+                    .filter(|c| !c.starts_with("spotify:artist:"))
+            })
+            .or_else(|| uris.first().cloned());
+        let Some(api) = self.web.clone() else {
+            // No library sign-in: Soloist alone.
+            self.play(fallback.as_deref())?;
+            return Ok(json!({ "started": true }));
+        };
+        let was_active = self.player.active;
+        let daemon = self.daemon()?;
+        // Make the engine the active device first, so it is listed and takes over.
+        if !was_active {
+            daemon.command("activate", json!({}));
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            if !was_active {
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            }
+            let result = api
+                .play_on(
+                    soloist::DEVICE_NAME,
+                    context.as_deref(),
+                    &uris,
+                    offset.as_deref(),
+                )
+                .await;
+            if let Err(e) = result {
+                log::warn!("player: start through the Web API failed ({})", e.kind);
+                let _ = tx.send(Msg::Internal(Internal::PlayFallback(fallback)));
+            }
+        });
+        self.player.error = None;
+        Ok(json!({ "started": true }))
+    }
+
+    // ---- engine updates ----------------------------------------------------------------------
+
+    /// Looks for a newer build a minute after start, then twice a day.
+    fn start_update_timer(&mut self) {
+        if self.update_timer {
+            return;
+        }
+        self.update_timer = true;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            loop {
+                if tx.send(Msg::Internal(Internal::UpdateCheck)).is_err() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(12 * 3600)).await;
+            }
+        });
+    }
+
+    fn days_left(&self) -> i64 {
+        self.version
+            .as_ref()
+            .map(|v| v.expires_in_days(engine::today()))
+            .unwrap_or(0)
+    }
+
+    /// A HEAD request (no download): on Wi-Fi, or on any network in the last week.
+    fn update_check(&mut self) {
+        if self.updating || self.state == EngineState::Downloading || !self.online {
+            return;
+        }
+        if self.mobile && self.days_left() > 7 {
+            return;
+        }
+        let (http, tx) = (self.http.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let r = engine::remote(&http).await;
+            let _ = tx.send(Msg::Internal(Internal::UpdateRemote(r)));
+        });
+    }
+
+    fn update_remote(&mut self, result: Result<engine::Remote, CoreError>) {
+        let remote = match result {
+            Ok(r) => r,
+            Err(e) => {
+                log::info!("engine: update check failed ({})", e.kind);
+                return;
+            }
+        };
+        let Some(build_day) = self.version.as_ref().map(|v| v.build_day) else {
+            return;
+        };
+        let tag = engine::installed_tag(&self.paths);
+        if !engine::is_newer(&remote, tag.as_deref(), build_day) {
+            if tag.is_none() && !remote.tag.is_empty() {
+                // Same build as installed: remember its tag for the next checks.
+                engine::save_tag(&self.paths, &remote.tag);
+            }
+            return;
+        }
+        log::info!("engine: a newer build is available, downloading in the background");
+        self.updating = true;
+        let (http, paths, tx) = (self.http.clone(), self.paths.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            // The running engine keeps its file; the new one takes its place on disk.
+            let result = engine::install(&http, &paths, |_, _| {}).await;
+            let _ = tx.send(Msg::Internal(Internal::Updated(result)));
+        });
+    }
+
+    // ---- offline ---------------------------------------------------------------------------
+
+    /// Only songs available offline may start: offline mode, or on mobile data with
+    /// "offline mode on mobile data".
+    fn offline_only(&self) -> bool {
+        self.settings.offline_mode || (self.online && self.mobile && self.settings.data_saver)
+    }
+
+    fn saver_blocks(&self, uris: &[String], context: bool) -> bool {
+        self.offline_only() && (context || uris.iter().any(|u| !self.history.is_complete(u)))
+    }
+
+    fn saver_error() -> CoreError {
+        CoreError::new("offlineOnly", "offline mode: only songs available offline")
+    }
+
+    fn set_settings(&mut self, request: &Value) -> Result<Value, CoreError> {
+        let mut restart = false;
+        if let Some(mb) = request.get("cacheMb").and_then(Value::as_u64) {
+            let mb = u32::try_from(mb).unwrap_or(0);
+            if !offline::CACHE_SIZES.contains(&mb) {
+                return Err(CoreError::new("badRequest", "unsupported cache size"));
+            }
+            restart = mb != self.settings.cache_mb && self.daemon.is_some();
+            self.settings.cache_mb = mb;
+        }
+        if let Some(on) = request.get("dataSaver").and_then(Value::as_bool) {
+            self.settings.data_saver = on;
+        }
+        if let Some(on) = request.get("offlineMode").and_then(Value::as_bool) {
+            self.settings.offline_mode = on;
+        }
+        self.settings.save(&self.settings_path);
+        self.emit_engine();
+        if restart {
+            // Soloist takes the size at start only.
+            self.start_engine();
+        }
+        Ok(self.settings.to_json())
+    }
+
+    fn clear_cache(&mut self) -> Result<Value, CoreError> {
+        self.local = None;
+        self.stop_engine();
+        self.state = EngineState::Starting;
+        self.emit_engine();
+        let cache = self.paths.cache.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            // Give the daemon a moment to exit before its cache goes.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let _ = tokio::fs::remove_dir_all(&cache).await;
+            let _ = tx.send(Msg::Internal(Internal::CacheCleared));
+        });
+        Ok(json!({}))
+    }
+
+    /// Plays `uris` from `index` song after song, Spotime itself (works without network).
+    fn play_list(&mut self, request: &Value) -> Result<Value, CoreError> {
+        let uris = uri_list(request, "uris")?;
+        if uris.iter().any(|u| !u.starts_with("spotify:track:")) {
+            return Err(CoreError::new("badLink", "only songs"));
+        }
+        let index = (request.get("index").and_then(Value::as_u64).unwrap_or(0) as usize)
+            .min(uris.len() - 1);
+        if self.saver_blocks(&uris[index..=index], false) {
+            return Err(Self::saver_error());
+        }
+        self.daemon()?;
+        let first = uris[index].clone();
+        self.local = Some(LocalList {
+            uris,
+            index,
+            waiting: false,
+        });
+        self.play_local(Some(first));
+        Ok(json!({ "started": true }))
+    }
+
+    /// Starts one song of the local list (None: the list is over).
+    fn play_local(&mut self, uri: Option<String>) {
+        let Some(uri) = uri else {
+            self.local = None;
+            return;
+        };
+        let active = self.player.active;
+        let Some(daemon) = &self.daemon else {
+            return;
+        };
+        if !active {
+            daemon.command("activate", json!({}));
+        }
+        daemon.command("play", json!({ "uri": uri }));
+        if let Some(l) = &mut self.local {
+            l.waiting = true;
+        }
+        self.player.error = None;
+    }
+
+    /// Whether the current song is within `margin_ms` of its end.
+    fn near_end(&self, margin_ms: u64) -> bool {
+        match &self.player.track {
+            Some(t) if t.duration_ms > 0 => {
+                self.player.position_now(soloist::now_ms()) + margin_ms >= t.duration_ms
+            }
+            _ => false,
+        }
+    }
+
+    /// Played list, covers, the local list's next song, "signed in before".
+    fn after_engine_event(&mut self, before_uri: Option<String>, before_near_end: bool) {
+        if self.player.logged_in && !self.settings.signed_in_before {
+            self.settings.signed_in_before = true;
+            self.settings.save(&self.settings_path);
+        }
+        let now = soloist::now_ms();
+        let track = self.player.track.clone();
+        let changed = track.as_ref().map(|t| &t.uri) != before_uri.as_ref();
+        if let (true, Some(t)) = (changed, &track) {
+            self.history.played(t, now / 1000);
+            if let Some(file) = offline::cover_file(&self.covers, &t.image) {
+                if !file.is_file() && self.online {
+                    let (http, url, uri, tx) = (
+                        self.http.clone(),
+                        t.image.clone(),
+                        t.uri.clone(),
+                        self.tx.clone(),
+                    );
+                    tokio::spawn(async move {
+                        if offline::fetch_cover(&http, &url, &file).await.is_ok() {
+                            let _ = tx.send(Msg::Internal(Internal::CoverSaved { uri, file }));
+                        }
+                    });
+                }
+            }
+            // The local list: follow it, replace Spotify's autoplay with its next song, or end
+            // it when something else was chosen.
+            if let Some(l) = &mut self.local {
+                if !l.follow(&t.uri) {
+                    if before_near_end && before_uri.as_deref() == l.current() {
+                        let next = l.advance().map(str::to_owned);
+                        self.play_local(next);
+                    } else if !l.waiting {
+                        self.local = None;
+                    }
+                }
+            }
+        }
+        // Offline only: a song that is not available offline (Spotify's autoplay, a song
+        // started from another device) would stream: stop it.
+        if let (true, Some(t)) = (changed, &track) {
+            let playing = matches!(self.player.status.as_str(), "playing" | "buffering");
+            if self.offline_only()
+                && self.player.active
+                && playing
+                && !self.history.is_complete(&t.uri)
+                && t.uri.starts_with("spotify:track:")
+            {
+                log::info!("offline: stopped a song that is not available offline");
+                if let Some(d) = &self.daemon {
+                    d.command("pause", json!({}));
+                }
+                self.local = None;
+                self.player.error = Some(Self::saver_error());
+            }
+        }
+        if let Some(t) = &track {
+            self.history
+                .progress(&t.uri, self.player.position_now(now), t.duration_ms);
+        }
+        // The local list's song ended: on to the next one.
+        let ended = matches!(self.player.status.as_str(), "idle" | "paused") && self.near_end(1500);
+        let at_current = match (&self.local, &track) {
+            (Some(l), Some(t)) => !l.waiting && l.current() == Some(t.uri.as_str()),
+            _ => false,
+        };
+        if ended && at_current {
+            let next = self
+                .local
+                .as_mut()
+                .and_then(|l| l.advance().map(str::to_owned));
+            self.play_local(next);
+        }
+        self.history.save(&self.history_path);
+        if self.restart_pending && matches!(self.player.status.as_str(), "paused" | "idle") {
+            self.restart_pending = false;
+            log::info!("engine: restarting with the new build");
+            self.start_engine();
         }
     }
 
@@ -405,9 +932,14 @@ impl App {
         self.generation += 1;
         let generation = self.generation;
         let tx = self.tx.clone();
-        self.daemon = Some(Daemon::start(self.paths.clone(), api_key, move |report| {
-            let _ = tx.send(Msg::Internal(Internal::Engine { generation, report }));
-        }));
+        self.daemon = Some(Daemon::start(
+            self.paths.clone(),
+            api_key,
+            self.settings.cache_mb,
+            move |report| {
+                let _ = tx.send(Msg::Internal(Internal::Engine { generation, report }));
+            },
+        ));
         self.state = EngineState::Starting;
         self.error = None;
         self.emit_engine();
@@ -476,6 +1008,17 @@ impl App {
 
     fn play(&mut self, link: Option<&str>) -> Result<(), CoreError> {
         let uri = link.map(soloist::parse_link).transpose()?;
+        if let Some(u) = &uri {
+            let blocks = if u.starts_with("spotify:track:") {
+                self.saver_blocks(std::slice::from_ref(u), false)
+            } else {
+                self.saver_blocks(&[], true)
+            };
+            if blocks {
+                return Err(Self::saver_error());
+            }
+            self.local = None;
+        }
         let active = self.player.active;
         let daemon = self.daemon()?;
         // Playback goes to this device: take over as the active Connect device first.
@@ -805,9 +1348,36 @@ impl App {
                     );
                     self.version = Some(v);
                     self.start_engine();
+                    self.start_update_timer();
                 }
                 Err(e) => self.fail(e),
             },
+            Internal::UpdateCheck => self.update_check(),
+            Internal::UpdateRemote(result) => self.update_remote(result),
+            Internal::Updated(result) => {
+                self.updating = false;
+                match result {
+                    Ok(v) => {
+                        log::info!("engine: updated to {} in the background", v.version);
+                        let urgent = self
+                            .version
+                            .as_ref()
+                            .map(|old| old.expires_in_days(engine::today()) <= 3)
+                            .unwrap_or(true);
+                        self.version = Some(v);
+                        let playing =
+                            matches!(self.player.status.as_str(), "playing" | "buffering");
+                        if self.daemon.is_none() || (urgent && !playing) {
+                            self.start_engine();
+                        } else if urgent {
+                            self.restart_pending = true;
+                        }
+                        // Otherwise the new build runs from the next app start on.
+                        self.emit_engine();
+                    }
+                    Err(e) => log::warn!("engine: background update failed ({})", e.kind),
+                }
+            }
             Internal::Engine { generation, report } => {
                 if generation == self.generation {
                     self.engine_report(report);
@@ -848,6 +1418,20 @@ impl App {
                     self.emit_web();
                 }
             }
+            Internal::CoverSaved { uri, file } => {
+                self.history.set_image_file(&uri, &file);
+                self.history.save(&self.history_path);
+            }
+            Internal::CacheCleared => {
+                log::info!("offline: cache cleared");
+                self.start_engine();
+            }
+            Internal::PlayFallback(uri) => {
+                if let Err(e) = self.play(uri.as_deref()) {
+                    self.player.error = Some(e);
+                }
+                self.emit_player();
+            }
             Internal::WebResult { id, result } => {
                 if let Err(e) = &result {
                     if matches!(e.kind, "invalidGrant" | "invalidClient") {
@@ -874,7 +1458,10 @@ impl App {
             }
             Report::Event(event) => {
                 let kind = event["type"].as_str().unwrap_or("").to_owned();
+                let before_uri = self.player.track.as_ref().map(|t| t.uri.clone());
+                let before_near_end = self.near_end(1500);
                 let auth_changed = self.player.apply(&event);
+                self.after_engine_event(before_uri, before_near_end);
                 if auth_changed {
                     log::info!(
                         "engine: {}",
@@ -888,8 +1475,16 @@ impl App {
                 if auth_changed || kind == "auth_state" || kind == "device_changed" {
                     self.emit_engine();
                 }
-                if kind != "auth_state" {
-                    self.emit_player();
+                match kind.as_str() {
+                    "auth_state" => {}
+                    "queue_changed" => self.emit_queue(),
+                    _ => self.emit_player(),
+                }
+                // A new song moves the queue; ask for more than the 10 entries a broadcast has.
+                if kind == "track_changed" {
+                    if let Some(d) = &self.daemon {
+                        d.command("get_queue", json!({ "limit": QUEUE_LIMIT }));
+                    }
                 }
             }
             Report::Failed(e) => self.fail(e),
@@ -920,9 +1515,15 @@ impl App {
             "version": self.version.as_ref().map(|v| v.version.clone()),
             "expiresInDays": self.version.as_ref().map(|v| v.expires_in_days(engine::today())),
             "hasKey": self.stored.api_key.is_some(),
+            "signedInBefore": self.settings.signed_in_before,
+            "offlineOnly": self.offline_only(),
+            "offlineMode": self.settings.offline_mode,
+            "updating": self.updating,
             "loggedIn": self.player.logged_in,
             "active": self.player.active,
             "deviceName": soloist::DEVICE_NAME,
+            // Lets the bridge claim the "player" audio resource for the engine's stream.
+            "pid": self.daemon.as_ref().and_then(Daemon::pid),
             "error": self.error.as_ref().map(CoreError::to_json),
         })
     }
@@ -930,6 +1531,16 @@ impl App {
     fn emit_engine(&self) {
         let mut event = self.engine_json();
         event["event"] = json!("engine");
+        self.emit(event);
+    }
+
+    fn emit_queue(&self) {
+        let mut event = if self.player.queue.is_object() {
+            self.player.queue.clone()
+        } else {
+            json!({ "previous": [], "upcoming": [] })
+        };
+        event["event"] = json!("queue");
         self.emit(event);
     }
 

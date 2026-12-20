@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Search: songs, albums, artists, playlists (10 per section: Spotify's limit for personal apps).
-// Tap plays it on this phone.
+// Search: songs, albums, artists, playlists (10 per page: Spotify's limit for personal apps).
+// A song plays on this phone; albums, playlists and artists open their page.
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import "../components"
 import "../components/Errors.js" as Errors
 
 Page {
@@ -12,6 +13,10 @@ Page {
     property string query: ""
     property bool busy: false
     property var error: null
+    property int offset: 0
+    property bool more: false
+    // Results so far per section key, for "More results".
+    property var found: ({})
     // One row per result plus a header row per section: {header, kind, uri, title, subtitle, image}.
     ListModel { id: results }
 
@@ -33,15 +38,36 @@ Page {
         page.query = q
         page.error = null
         page.busy = true
+        page.offset = 0
+        page.found = {}
+        page.more = false
         results.clear()
         page.request = backend.search(q)
     }
 
+    function loadMore() {
+        page.busy = true
+        page.error = null
+        page.offset += 10
+        page.request = backend.search(page.query, page.offset)
+    }
+
     function fill(result) {
+        var all = page.found
+        var more = false
+        for (var k = 0; k < sections.length; k++) {
+            var key = sections[k].key
+            var got = result[key] ? result[key] : { items: [], total: 0 }
+            all[key] = (all[key] || []).concat(got.items || [])
+            if (got.total > page.offset + 10)
+                more = true
+        }
+        page.found = all
+        page.more = more && page.offset + 10 < 1000
         results.clear()
         for (var s = 0; s < sections.length; s++) {
-            var sec = result[sections[s].key]
-            if (!sec || !sec.items || !sec.items.length)
+            var sec = { items: all[sections[s].key] }
+            if (!sec.items.length)
                 continue
             results.append({ header: sections[s].title, kind: "", uri: "", title: "", subtitle: "", image: "" })
             for (var i = 0; i < sec.items.length; i++) {
@@ -75,6 +101,14 @@ Page {
         id: list
         anchors.fill: parent
         model: results
+
+        PullDownMenu {
+            MenuItem {
+                //% "Play a link"
+                text: qsTrId("spotime-he-player-test")
+                onClicked: pageStack.push(Qt.resolvedUrl("PlayerPage.qml"), { showLink: true })
+            }
+        }
 
         header: Column {
             width: list.width
@@ -118,12 +152,33 @@ Page {
         }
         Component {
             id: itemRow
-            ListItem {
+            SongItem {
                 contentHeight: Theme.itemSizeMedium
-                enabled: row.kind !== "artist"
+                queueUri: row.kind === "track" ? row.uri : ""
+                menu: row.kind === "track" ? searchSongMenu : null
+                Component {
+                    id: searchSongMenu
+                    ContextMenu {
+                        MenuItem {
+                            //% "Add to queue"
+                            text: qsTrId("spotime-me-add-to-queue")
+                            onClicked: backend.send("addToQueue", { uri: row.uri })
+                        }
+                        MenuItem {
+                            visible: backend.web.state === "ready"
+                            //% "Add to Liked Songs"
+                            text: qsTrId("spotime-me-like")
+                            onClicked: backend.send("librarySave", { uri: row.uri, saved: true })
+                        }
+                    }
+                }
                 onClicked: {
-                    backend.play(row.uri)
-                    pageStack.push(Qt.resolvedUrl("PlayerPage.qml"))
+                    if (row.kind === "track") {
+                        backend.play(row.uri)
+                    } else {
+                        pageStack.push(Qt.resolvedUrl("ListPage.qml"),
+                                       { cmd: row.kind, uri: row.uri, title: row.title })
+                    }
                 }
                 Image {
                     id: art
@@ -159,10 +214,27 @@ Page {
             }
         }
 
+        footer: Item {
+            width: list.width
+            height: Theme.itemSizeLarge
+            Button {
+                anchors.centerIn: parent
+                visible: page.more && !page.busy
+                //% "More results"
+                text: qsTrId("spotime-bt-more-results")
+                onClicked: page.loadMore()
+            }
+            BusyIndicator {
+                anchors.centerIn: parent
+                size: BusyIndicatorSize.Small
+                running: page.busy && results.count > 0
+            }
+        }
+
         BusyIndicator {
             anchors.centerIn: parent
             size: BusyIndicatorSize.Large
-            running: page.busy
+            running: page.busy && results.count === 0
         }
         ViewPlaceholder {
             enabled: !page.busy && results.count === 0 && page.query.length > 0 && !page.error

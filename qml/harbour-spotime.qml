@@ -2,6 +2,8 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 import "pages"
+import "components"
+import "components/Errors.js" as Errors
 
 ApplicationWindow {
     id: app
@@ -25,6 +27,9 @@ ApplicationWindow {
         }
     }
 
+    // Room for the mini-player; pages shrink above it.
+    bottomMargin: miniPlayer.height
+
     initialPage: Component { SetupPage { } }
     cover: Qt.resolvedUrl("cover/CoverPage.qml")
     allowedOrientations: defaultAllowedOrientations
@@ -41,4 +46,31 @@ ApplicationWindow {
         target: pageStack
         onBusyChanged: app.syncPage()
     }
+
+    // Playback problems show wherever you are (lists no longer open the player).
+    property string lastPlayerError: ""
+    Connections {
+        target: backend
+        onPlayerChanged: {
+            var e = backend.player.error
+            var key = e && e.kind ? e.kind + ":" + (e.message || "") : ""
+            if (key && key !== app.lastPlayerError && Qt.application.active)
+                Notices.show(Errors.text(e), Notice.Long, Notice.Bottom)
+            app.lastPlayerError = key
+        }
+    }
+
+    MiniPlayer {
+        id: miniPlayer
+        // Below the pages, in the strip bottomMargin keeps free: the window's own children are
+        // laid out in the area above it and would cover the end of every page.
+        parent: app._rotatingItem
+        z: 2
+        // Not on the player itself, nor during setup; portrait only (in landscape the margin
+        // would take width, not height).
+        wanted: !!pageStack.currentPage && !pageStack.currentPage.isPlayer
+                && !pageStack.currentPage.isSetup && pageStack.currentPage.isPortrait
+    }
+
+    MediaControls { }
 }

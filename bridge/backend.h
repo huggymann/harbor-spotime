@@ -9,6 +9,9 @@
 #include <QList>
 #include <QVariantMap>
 
+class AudioPolicy;
+class MediaVolume;
+class Network;
 class SecretStore;
 
 class Backend : public QObject
@@ -29,6 +32,11 @@ class Backend : public QObject
     // {state: "noClientId"|"signedOut"|"signingIn"|"ready", clientId, redirectUri,
     //  user: {id, name, image} or null, loginUrl, error}
     Q_PROPERTY(QVariantMap web READ web NOTIFY webChanged)
+    // The engine's queue: {previous: [row], upcoming: [row]}, row {uri, title, subtitle, image, source}.
+    Q_PROPERTY(QVariantMap queue READ queue NOTIFY queueChanged)
+    // No network at all, and whether the connection is mobile data.
+    Q_PROPERTY(bool online READ online NOTIFY networkChanged)
+    Q_PROPERTY(bool mobile READ mobile NOTIFY networkChanged)
     // Secrets could not keep the key: it must be entered at every start
     Q_PROPERTY(bool secretsFailed READ secretsFailed NOTIFY secretsFailedChanged)
 
@@ -41,6 +49,9 @@ public:
     bool ready() const;
     QVariantMap player() const { return m_player; }
     QVariantMap web() const { return m_web; }
+    QVariantMap queue() const { return m_queue; }
+    bool online() const;
+    bool mobile() const;
     bool secretsFailed() const { return m_secretsFailed; }
 
     // Sends {"id": <returned id>, "cmd": cmd, ...args}; the answer arrives as reply(id, ...).
@@ -76,6 +87,8 @@ signals:
     void engineChanged();
     void playerChanged();
     void webChanged();
+    void queueChanged();
+    void networkChanged();
     void webResult(int id, bool ok, const QVariant &result, const QVariantMap &error);
     // A failed request of the library sign-in (bad Client ID, bad pasted address …).
     void webRequestFailed(const QVariantMap &error);
@@ -90,11 +103,19 @@ private:
     void setSecretsFailed(bool failed);
 
     SecretStore *m_secrets;
+    AudioPolicy *m_audio;
+    MediaVolume *m_volume;
+    Network *m_network;
+    void sendNetwork();
+    bool m_playingHere = false;
+    void applyVolume(int percent);
+    void updateAudio();
     bool m_running = false;
     int m_nextId = 1;
     QVariantMap m_engine;
     QVariantMap m_player;
     QVariantMap m_web;
+    QVariantMap m_queue;
     // Requests whose failure goes to webRequestFailed.
     QList<int> m_webRequests;
     bool m_secretsFailed = false;

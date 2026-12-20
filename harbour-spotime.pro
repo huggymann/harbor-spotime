@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 TARGET = harbour-spotime
 
-VERSION = 0.4.0
+VERSION = 0.8.1
 DEFINES += APP_VERSION=\\\"$$VERSION\\\"
 
 # id-based translations (qsTrId) like Jolla's apps; the base .ts holds the English (//% comments).
 CONFIG += sailfishapp sailfishapp_i18n sailfishapp_i18n_idbased sailfishapp_i18n_unfinished c++14 link_pkgconfig
-PKGCONFIG += sailfishapp sailfishsecrets
+QT += dbus network
+PKGCONFIG += sailfishapp sailfishsecrets libresourceqt5
 
 # The Rust core is prebuilt by scripts/build-core.sh into target/<triple>/release; the spec
 # passes RUST_TRIPLE.
@@ -22,12 +23,18 @@ LIBS += $$CORE_LIB -lpthread -ldl -lm
 PRE_TARGETDEPS += $$CORE_LIB
 
 SOURCES += \
+    bridge/audiopolicy.cpp \
     bridge/backend.cpp \
     bridge/main.cpp \
+    bridge/mediavolume.cpp \
+    bridge/network.cpp \
     bridge/secretstore.cpp
 
 HEADERS += \
+    bridge/audiopolicy.h \
     bridge/backend.h \
+    bridge/mediavolume.h \
+    bridge/network.h \
     bridge/secretstore.h \
     core/include/spotime_core.h
 
@@ -36,6 +43,7 @@ DISTFILES += \
     qml/cover/CoverPage.qml \
     qml/pages/*.qml \
     qml/components/*.js \
+    qml/components/*.qml \
     rpm/harbour-spotime.spec \
     harbour-spotime.desktop
 

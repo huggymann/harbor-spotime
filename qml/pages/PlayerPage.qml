@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Stage 2: play a song, album or playlist from a link; play/pause, next/previous, seek.
+// Now playing: play/pause, next/previous, seek, like. With showLink also a field to play a
+// pasted song, album or playlist link.
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 import "../components/Errors.js" as Errors
@@ -7,6 +8,9 @@ import "../components/Errors.js" as Errors
 Page {
     id: page
 
+    property bool showLink: false
+    property bool isPlayer: true
+    readonly property var upcoming: backend.queue.upcoming || []
     readonly property var player: backend.player
     readonly property var track: player.track || null
     readonly property string state_: player.state || "stopped"
@@ -29,11 +33,35 @@ Page {
         position = basePosition
     }
 
-    Component.onCompleted: syncPosition()
+    // Whether the current song is in Liked Songs.
+    readonly property string likeUri: track && track.uri ? track.uri : ""
+    property bool liked: false
+    property int containsRequest: -1
+    property int saveRequest: -1
+
+    onLikeUriChanged: checkLiked()
+    function checkLiked() {
+        liked = false
+        if (likeUri.indexOf("spotify:track:") === 0 && backend.web.state === "ready")
+            containsRequest = backend.send("libraryContains", { uris: [likeUri] })
+    }
+
+    Component.onCompleted: {
+        syncPosition()
+        checkLiked()
+        if (backend.ready)
+            backend.send("queue")
+    }
 
     Connections {
         target: backend
         onPlayerChanged: page.syncPosition()
+        onWebResult: {
+            if (id === page.containsRequest && ok && result.uris[0] === page.likeUri)
+                page.liked = result.saved[0] === true
+            else if (id === page.saveRequest && !ok)
+                page.checkLiked()
+        }
     }
 
     Timer {
@@ -56,11 +84,15 @@ Page {
             spacing: Theme.paddingMedium
 
             PageHeader {
-                //% "Play a link"
-                title: qsTrId("spotime-he-player-test")
+                title: page.showLink
+                       //% "Play a link"
+                       ? qsTrId("spotime-he-player-test")
+                       //% "Now playing"
+                       : qsTrId("spotime-he-now-playing")
             }
 
             Label {
+                visible: page.showLink
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * x
                 wrapMode: Text.Wrap
@@ -72,6 +104,7 @@ Page {
 
             TextField {
                 id: linkField
+                visible: page.showLink
                 width: parent.width
                 //% "Spotify link"
                 label: qsTrId("spotime-la-spotify-link")
@@ -86,6 +119,7 @@ Page {
             }
 
             Row {
+                visible: page.showLink
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: Theme.paddingLarge
                 Button {
@@ -114,7 +148,7 @@ Page {
                 text: Errors.text(page.player.error)
             }
 
-            Item { width: 1; height: Theme.paddingLarge }
+            Item { width: 1; height: page.showLink ? Theme.paddingLarge : 0 }
 
             Image {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -186,6 +220,83 @@ Page {
                     enabled: !!page.track
                     anchors.verticalCenter: parent.verticalCenter
                     onClicked: backend.next()
+                }
+            }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Theme.paddingLarge * 2
+                IconButton {
+                    icon.source: "image://theme/icon-m-shuffle"
+                    highlighted: page.player.shuffle === true
+                    enabled: !!page.track
+                    onClicked: backend.send("setShuffle", { enabled: page.player.shuffle !== true })
+                }
+                IconButton {
+                    // Liked Songs: needs the library sign-in; only for songs.
+                    enabled: backend.web.state === "ready" && page.likeUri.indexOf("spotify:track:") === 0
+                    opacity: enabled ? 1 : 0.3
+                    icon.source: "image://theme/icon-m-favorite" + (page.liked ? "-selected" : "")
+                    onClicked: {
+                        page.liked = !page.liked
+                        page.saveRequest = backend.send("librarySave", { uri: page.likeUri, saved: page.liked })
+                    }
+                }
+                IconButton {
+                    // off → whole album/playlist → this song → off
+                    readonly property string mode: page.player.repeat || "off"
+                    icon.source: "image://theme/icon-m-repeat" + (mode === "track" ? "-single" : "")
+                    highlighted: mode !== "off"
+                    enabled: !!page.track
+                    onClicked: backend.send("setRepeat", {
+                        mode: mode === "off" ? "context" : mode === "context" ? "track" : "off" })
+                }
+            }
+
+            SectionHeader {
+                visible: page.upcoming.length > 0
+                //% "Up next"
+                text: qsTrId("spotime-se-up-next")
+            }
+            Repeater {
+                model: page.upcoming
+                delegate: Item {
+                    width: column.width
+                    height: Theme.itemSizeSmall
+                    Image {
+                        id: thumb
+                        x: Theme.horizontalPageMargin
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.itemSizeSmall - Theme.paddingSmall
+                        height: width
+                        fillMode: Image.PreserveAspectCrop
+                        sourceSize { width: width; height: height }
+                        source: modelData.image || "image://theme/icon-m-media-songs"
+                    }
+                    Column {
+                        anchors {
+                            left: thumb.right; leftMargin: Theme.paddingMedium
+                            right: parent.right; rightMargin: Theme.horizontalPageMargin
+                            verticalCenter: parent.verticalCenter
+                        }
+                        Label {
+                            width: parent.width
+                            truncationMode: TruncationMode.Fade
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: modelData.source === "queue" ? Theme.highlightColor : Theme.primaryColor
+                            text: modelData.title
+                        }
+                        Label {
+                            width: parent.width
+                            truncationMode: TruncationMode.Fade
+                            font.pixelSize: Theme.fontSizeExtraSmall
+                            color: Theme.secondaryColor
+                            text: modelData.source === "queue"
+                                  //% "Queued"
+                                  ? qsTrId("spotime-la-queued") + " · " + modelData.subtitle
+                                  : modelData.subtitle
+                        }
+                    }
                 }
             }
 

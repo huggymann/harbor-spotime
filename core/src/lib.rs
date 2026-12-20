@@ -12,6 +12,7 @@ mod engine;
 mod error;
 pub mod ffi;
 mod logging;
+mod offline;
 mod runtime;
 mod soloist;
 #[allow(dead_code)]

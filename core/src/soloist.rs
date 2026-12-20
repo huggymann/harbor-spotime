@@ -50,12 +50,21 @@ impl Daemon {
     pub fn start(
         paths: Paths,
         api_key: String,
+        cache_mb: u32,
         report: impl Fn(Report) + Send + 'static,
     ) -> Daemon {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
         let pid = Arc::new(AtomicU32::new(0));
-        tokio::spawn(run(paths, api_key, cmd_rx, stop_rx, pid.clone(), report));
+        tokio::spawn(run(
+            paths,
+            api_key,
+            cache_mb,
+            cmd_rx,
+            stop_rx,
+            pid.clone(),
+            report,
+        ));
         Daemon {
             pid,
             commands: cmd_tx,
@@ -79,6 +88,14 @@ impl Daemon {
         }
     }
 
+    /// The engine's process id while it runs (for the audio resource policy).
+    pub fn pid(&self) -> Option<u32> {
+        match self.pid.load(Ordering::Relaxed) {
+            0 => None,
+            pid => Some(pid),
+        }
+    }
+
     /// Immediate SIGTERM, for the app's own shutdown (no runtime left to wait in).
     pub fn terminate_now(&mut self) {
         let pid = self.pid.load(Ordering::Relaxed);
@@ -98,6 +115,7 @@ fn terminate(pid: u32) {
 async fn run(
     paths: Paths,
     api_key: String,
+    cache_mb: u32,
     mut cmd_rx: mpsc::UnboundedReceiver<String>,
     mut stop_rx: oneshot::Receiver<()>,
     pid_slot: Arc<AtomicU32>,
@@ -125,7 +143,9 @@ async fn run(
         .arg(&paths.data)
         .arg("--cache-dir")
         .arg(&paths.cache)
-        .args(["--cache-size", "2048", "--initial-volume", "100"])
+        .arg("--cache-size")
+        .arg(cache_mb.to_string())
+        .args(["--initial-volume", "100"])
         .args(["--ws", "127.0.0.1:0"])
         .stdin(Stdio::null())
         .stdout(output())
@@ -294,6 +314,19 @@ async fn shutdown(child: &mut tokio::process::Child, pid: Option<u32>) {
 /// A playable URI from a share link (`https://open.spotify.com/track/<id>?si=…`, also with an
 /// `intl-xx/` part) or a URI (`spotify:album:<id>`): tracks, albums, playlists, episodes.
 pub fn parse_link(input: &str) -> Result<String, CoreError> {
+    let (kind, id) = split_link(input)?;
+    if matches!(kind.as_str(), "track" | "album" | "playlist" | "episode") {
+        Ok(format!("spotify:{kind}:{id}"))
+    } else {
+        Err(CoreError::new(
+            "badLink",
+            "not a song, album or playlist link",
+        ))
+    }
+}
+
+/// `(kind, id)` of any Spotify link or URI with a well-formed id (artists included).
+pub fn split_link(input: &str) -> Result<(String, String), CoreError> {
     let bad = || CoreError::new("badLink", "not a song, album or playlist link");
     let input = input.trim();
     let (kind, id) = if let Some(rest) = input.strip_prefix("spotify:") {
@@ -319,10 +352,13 @@ pub fn parse_link(input: &str) -> Result<String, CoreError> {
             _ => return Err(bad()),
         }
     };
-    let playable = matches!(kind.as_str(), "track" | "album" | "playlist" | "episode");
+    let known = matches!(
+        kind.as_str(),
+        "track" | "album" | "playlist" | "episode" | "artist"
+    );
     let id_ok = id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric());
-    if playable && id_ok {
-        Ok(format!("spotify:{kind}:{id}"))
+    if known && id_ok {
+        Ok((kind, id))
     } else {
         Err(bad())
     }
@@ -402,6 +438,29 @@ pub struct State {
     pub shuffle: bool,
     pub repeat: String,
     pub error: Option<CoreError>,
+    /// The last `queue_changed`: `{previous: [row], upcoming: [row]}`.
+    pub queue: Value,
+}
+
+/// One queue entry for the UI: `{uri, title, subtitle, image, source}` (source: context,
+/// queue or autoplay).
+fn queue_rows(list: &Value) -> Vec<Value> {
+    list.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let t = track_from(&e["item"])?;
+                    Some(json!({
+                        "uri": t.uri,
+                        "title": t.name,
+                        "subtitle": t.artists,
+                        "image": t.image,
+                        "source": e["source"].as_str().unwrap_or("context"),
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl State {
@@ -435,6 +494,12 @@ impl State {
             "volume_changed" => self.volume = event["volume"].as_u64().unwrap_or(self.volume),
             "device_changed" => self.active = event["is_active"].as_bool().unwrap_or(false),
             "options_changed" => self.options(&event["options"]),
+            "queue_changed" => {
+                self.queue = json!({
+                    "previous": queue_rows(&event["previous"]),
+                    "upcoming": queue_rows(&event["upcoming"]),
+                })
+            }
             "error" => {
                 let message = event["message"].as_str().unwrap_or("").to_owned();
                 self.error = Some(CoreError::new("engineError", message));
@@ -567,6 +632,18 @@ mod tests {
         assert_eq!(t.image, "https://i.scdn.co/image/l");
         assert_eq!(t.duration_ms, 201030);
         assert!(track_from(&json!({ "uri": "" })).is_none());
+    }
+
+    #[test]
+    fn queue() {
+        let mut s = State::default();
+        s.apply(&json!({ "type": "queue_changed",
+            "previous": [{ "uid": "a", "source": "context", "item": entity() }],
+            "upcoming": [{ "uid": "b", "source": "queue", "item": entity() }, { "uid": "c", "item": {} }] }));
+        assert_eq!(s.queue["previous"].as_array().unwrap().len(), 1);
+        assert_eq!(s.queue["upcoming"].as_array().unwrap().len(), 1);
+        assert_eq!(s.queue["upcoming"][0]["source"], "queue");
+        assert!(s.queue["upcoming"][0]["title"].is_string());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 Name:       harbour-spotime
 Summary:    Unofficial music streaming client for Sailfish OS
-Version:    0.4.0
+Version:    0.8.1
 Release:    1
 License:    GPLv3
 URL:        https://github.com/huggymann/harbor-spotime
@@ -10,6 +10,8 @@ Requires:   sailfishsilica-qt5 >= 0.10.9
 # The stored login lives in Sailfish Secrets.
 Requires:   sailfishsecretsdaemon
 Requires:   sailfishsecretsdaemon-secretsplugins-default
+# Lock screen and headset controls (MPRIS).
+Requires:   amber-qml-plugin-mpris
 # Spotify Soloist (the playback engine, downloaded by the app from Spotify) links it.
 %ifarch aarch64 x86_64
 Requires:   libatomic.so.1()(64bit)
@@ -20,7 +22,10 @@ BuildRequires:  pkgconfig(sailfishapp) >= 1.0.2
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
 BuildRequires:  pkgconfig(Qt5Quick)
+BuildRequires:  pkgconfig(Qt5DBus)
+BuildRequires:  pkgconfig(Qt5Network)
 BuildRequires:  pkgconfig(sailfishsecrets)
+BuildRequires:  pkgconfig(libresourceqt5)
 BuildRequires:  desktop-file-utils
 
 %description
@@ -59,6 +64,29 @@ desktop-file-install --delete-original --dir %{buildroot}%{_datadir}/application
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Sun Dec 20 2026 Spotime contributors - 0.8.1-1
+- Engine updates itself in the background (twice-daily check, Wi-Fi download)
+- New home page (search, library, offline), settings hold engine, account and about
+- Mini-player no longer covers the page; lists stay open while playing; shuffle on albums
+
+* Sun Dec 20 2026 Spotime contributors - 0.7.0-1
+- Stage 5: offline mode, songs available offline (played here), settings for offline storage
+
+* Sun Dec 20 2026 Spotime contributors - 0.6.2-1
+- Swipe a song from right to left to add it to the queue
+- Stage 4: mini-player, queue (up next, add to queue), shuffle, repeat
+- Lock screen and headset controls (MPRIS); pause on calls and unplugged headphones
+
+* Sun Dec 20 2026 Spotime contributors - 0.5.0-1
+- Stage 3b: library (liked songs, playlists, albums, recently played), playlist, album and artist pages
+- Play from any song in its album or playlist; like songs; more search results
+
+* Sun Dec 20 2026 Spotime contributors - 0.4.3-1
+- Music volume: follow Sailfish's media volume (keys, Settings) with the engine's volume
+
+* Sun Dec 20 2026 Spotime contributors - 0.4.1-1
+- Music volume: claim the player audio resource for the engine (volume keys, media volume)
+
 * Sun Dec 20 2026 Spotime contributors - 0.4.0-1
 - Stage 3a: library sign-in with own Client ID (helper page on the Wi-Fi), search, play results
 
