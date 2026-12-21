@@ -233,6 +233,12 @@ fn valid_key(key: &str) -> bool {
 
 impl App {
     pub fn new(config: &Config, sink: Box<dyn EventSink>, tx: UnboundedSender<Msg>) -> App {
+        // reqwest takes the process's rustls provider (core/Cargo.toml): ring, as before.
+        // Err only means it is installed already. Deprecated since rustls 0.23.48 only for
+        // lacking post-quantum key exchange; aws-lc-rs (which has it) needs cmake and a large
+        // C build that Chum's OBS cannot do.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .user_agent(concat!("harbour-spotime/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(20))
