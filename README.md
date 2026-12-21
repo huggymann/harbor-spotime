@@ -206,6 +206,52 @@ tag `vX.Y.Z` publishes a release ([docs/release.md](docs/release.md)).
 - [ ] [OpenRepos](https://openrepos.net) (Storeman)
 - [ ] Jolla Store, if Jolla accepts an app that downloads Spotify's engine
 
+## 🙏 Acknowledgements
+
+Spotime stands on the work of many people. Thank you to everyone behind these projects:
+
+**Playback and data**
+- [Spotify Soloist](https://developer.spotify.com/documentation/soloist) and the
+  [Spotify Web API](https://developer.spotify.com/documentation/web-api): the engine that plays
+  the music and the API behind search, library and playlists.
+
+**Sailfish OS**
+- [Sailfish OS](https://sailfishos.org) and [Sailfish Silica](https://sailfishos.org/develop/docs/silica/)
+  by Jolla and the community, on [Qt 5](https://www.qt.io).
+- [libsailfishapp](https://github.com/sailfishos/libsailfishapp),
+  [Sailfish Secrets](https://github.com/sailfishos/sailfish-secrets) (the stored login),
+  [Amber MPRIS](https://github.com/sailfishos/amber-mpris) (lock screen and headset controls) and
+  [libresourceqt](https://github.com/sailfishos/libresourceqt) (audio policy).
+
+**Rust crates in the core**
+- [Tokio](https://tokio.rs), [reqwest](https://github.com/seanmonstar/reqwest),
+  [rustls](https://github.com/rustls/rustls) with [ring](https://github.com/briansmith/ring) and
+  [webpki-roots](https://github.com/rustls/webpki-roots),
+  [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite),
+  [futures](https://github.com/rust-lang/futures-rs), [serde](https://serde.rs) and
+  [serde_json](https://github.com/serde-rs/json), [flate2](https://github.com/rust-lang/flate2-rs),
+  [tar](https://github.com/alexcrichton/tar-rs), [rustix](https://github.com/bytecodealliance/rustix),
+  [sha2](https://github.com/RustCrypto/hashes), [rand](https://github.com/rust-random/rand),
+  [base64](https://github.com/marshallpierce/rust-base64), [url](https://github.com/servo/rust-url)
+  and [log](https://github.com/rust-lang/log), plus everything they depend on
+  ([Cargo.lock](Cargo.lock) lists all of them; each keeps its own licence).
+
+**Building and publishing**
+- The [Sailfish SDK](https://docs.sailfishos.org/Tools/Sailfish_SDK/) and CODeRUS's
+  [Sailfish SDK Docker images](https://hub.docker.com/r/coderus/sailfishos-platform-sdk), which
+  make Docker-only builds possible.
+- [Rust](https://www.rust-lang.org), and [RustSec](https://rustsec.org) / cargo-audit for the
+  security checks.
+- [SailfishOS:Chum](https://github.com/sailfishos-chum/main) and the
+  [Sailfish OS Open Build Service](https://build.sailfishos.org);
+  [Whisperfish](https://gitlab.com/whisperfish/whisperfish) for showing how to build Rust there.
+- [GitHub Actions](https://github.com/features/actions) and [Shields.io](https://shields.io).
+- [harbour-threesea](https://github.com/huggymann/harbour-threesea), this project's sibling, for
+  build and UI patterns.
+
+And thanks to the [Sailfish OS forum](https://forum.sailfishos.org) community, whose posts
+answered many questions along the way.
+
 ## 📄 License
 
 [GPL-3.0-only](LICENSE). Spotify Soloist is Spotify's software under Spotify's terms; it is
