@@ -239,18 +239,20 @@ OpenRepos takes uploaded RPMs and is installed through Storeman.
 - AI disclosure: Chum asks for `AIRating`/`AINote`; state honestly how the app was made.
 
 7b — GitHub releases:
-- Rust 1.75 compatible: `rust-version = "1.75"` in Cargo.toml, lockfile re-resolved with
-  cargo's MSRV-aware resolver, `scripts/test-core.sh` also runs with 1.75.
+- Rust 1.75 compatible (done in 1.0.1): `rust-version = "1.75"` in Cargo.toml, lockfile
+  re-resolved with cargo's MSRV-aware resolver (format 3, getrandom 0.3.2 so no vendored
+  crate needs edition 2024); CI tests with 1.75 against the vendored crates.
 - More architectures: armv7hl next to aarch64 (Soloist has arm32); i486 builds but says
   "engine not offered for this device" (no 32-bit x86 Soloist).
 - GitHub Actions (built: `ci.yml`, `release.yml`, `advisories.yml`, docs/release.md): on a tag `vX.Y.Z`, build the RPMs in the coderus SDK image (aarch64,
   armv7hl, i486), run the core tests, attach the RPMs to the release; changelog from the spec.
 - Versioning: 1.0.0 for the first public release; tags match the spec's Version.
 
-7c — SailfishOS:Chum:
-- `rpm/harbour-spotime.spec` builds offline on OBS:
-  - Vendored crates: `cargo vendor --locked` → `vendor.tar.xz` as Source1, cargo config as
-    Source2.
+7c — SailfishOS:Chum (prepared in 1.0.1; steps for the OBS account: docs/chum.md):
+- `rpm/harbour-spotime.spec` builds offline on OBS (tested locally in scratchbox2 with
+  `CORE=source scripts/sdk-build.sh` for all three architectures):
+  - Vendored crates: `scripts/make-vendor.sh` → `vendor.tar.xz` as Source1, attached to each
+    GitHub release; the spec appends the source replacement to `.cargo/config.toml`.
   - `cargo build --offline --release -j1`, with `--target` set for scratchbox2 and the SB2
     linker fix.
   - No rustup; BuildRequires rust/cargo from OBS. Our Docker build uses the same spec path.

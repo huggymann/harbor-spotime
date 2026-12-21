@@ -5,10 +5,13 @@ A release is a tag `vX.Y.Z` on `main`. GitHub Actions (`.github/workflows/releas
 1. checks the tag against `Version:` in `rpm/harbour-spotime.spec`, `VERSION` in
    `harbour-spotime.pro` and the newest `%changelog` entry (`scripts/release-version.sh`),
 2. runs CI as the gate (`.github/workflows/ci.yml`): `cargo fmt`, `clippy`, tests, `cargo audit`,
-   the RPMs for aarch64, armv7hl and i486, each looked into by `scripts/check-package.sh` (the
+   Rust 1.75 against the vendored crates (as on Chum), the RPMs for aarch64, armv7hl and i486, each looked into by `scripts/check-package.sh` (the
    app, QML, translations and licence are in it; nothing of Spotify's engine is),
-3. publishes a GitHub release with the three RPMs, `SHA256SUMS`, build provenance attestations
-   and the `%changelog` entry as notes.
+3. publishes a GitHub release with the three RPMs, `vendor.tar.xz` (the Rust crates, for
+   Chum's offline build), `SHA256SUMS`, build provenance attestations and the `%changelog`
+   entry as notes.
+
+After the release: Chum (docs/chum.md).
 
 ## Steps
 

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Pick crate versions that still build with core/Cargo.toml's rust-version (Sailfish OS ships
+# Rust 1.75) when cargo updates Cargo.lock; newer cargo understands this, 1.75 ignores it.
+[resolver]
+incompatible-rust-versions = "fallback"

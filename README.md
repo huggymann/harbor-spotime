@@ -189,6 +189,7 @@ Only **Docker** is needed: no Sailfish SDK installer, no Rust on your machine. T
 ```sh
 scripts/sdk-build.sh                 # aarch64 → RPMS/
 scripts/sdk-build.sh armv7hl i486    # the other architectures
+CORE=source scripts/sdk-build.sh     # as Chum builds it: Sailfish's Rust 1.75, offline
 scripts/test-core.sh                 # Rust format, lints and tests
 scripts/deploy.sh <phone-ip>         # copy to a phone with developer mode and SSH
 ```

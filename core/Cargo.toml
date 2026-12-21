@@ -2,6 +2,8 @@
 name = "spotime-core"
 version = "0.1.0"
 edition = "2021"
+# Sailfish OS 5.1 and 5.2 ship Rust 1.75; Chum builds with it (PLAN 7c).
+rust-version = "1.75"
 license = "GPL-3.0-only"
 publish = false
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # A release for every tag vX.Y.Z: the tag checked against the spec, the .pro file and the spec's
 # %changelog, CI as the gate (checks, RPMs for aarch64, armv7hl and i486), then a GitHub release
-# with the RPMs, SHA256SUMS and build provenance attestations.
+# with the RPMs, the vendored crates for Chum, SHA256SUMS and build provenance attestations.
 name: Release
 
 on:
@@ -50,10 +50,14 @@ jobs:
           pattern: rpm-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vendor
+          path: dist
       - name: Checksums and release notes
         run: |
           ls dist/harbour-spotime-"$VERSION"-*.rpm | wc -l | grep -qx 3
-          (cd dist && sha256sum *.rpm > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum *.rpm vendor.tar.xz > SHA256SUMS && cat SHA256SUMS)
           scripts/release-version.sh --notes notes.md
           cat >> notes.md <<'NOTES'
 
@@ -65,14 +69,17 @@ jobs:
           Unofficial app, not affiliated with Spotify; needs Spotify Premium. The playback engine
           (Spotify Soloist) is not in these files: the app downloads it from Spotify.
 
+          `vendor.tar.xz` holds the Rust crates for building offline (Chum's OBS, docs/chum.md).
           `SHA256SUMS` lists the checksums; `gh attestation verify <file> --repo ${{ github.repository }}`
           checks that a file was built here from this release's source.
           NOTES
           cat notes.md
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.rpm
+          subject-path: |
+            dist/*.rpm
+            dist/vendor.tar.xz
       - name: Release
         run: |
-          gh release create "v$VERSION" dist/*.rpm dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+          gh release create "v$VERSION" dist/*.rpm dist/vendor.tar.xz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Spotime $VERSION" --notes-file notes.md

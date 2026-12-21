@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # On every push to main and every pull request (unless only Markdown changed): the core checks on
 # the runner, then the RPMs for all three architectures in the Sailfish SDK image, each looked
-# into by scripts/check-package.sh (never any part of Spotify's engine inside). The release
+# into by scripts/check-package.sh (never any part of Spotify's engine inside). The checks also
+# build the core with Rust 1.75 from the vendored crates, as Chum does. The release
 # workflow calls this as its gate and publishes the RPMs it built.
 name: CI
 
@@ -59,6 +60,24 @@ jobs:
         run: cargo audit
       - name: Version, spec and changelog agree
         run: scripts/release-version.sh
+      # Chum builds on the Sailfish OBS with Jolla's Rust 1.75 from rpm/vendor.tar.xz, offline.
+      # Cargo 1.75 reads every vendored manifest, so this catches crates that need a newer one.
+      - name: Crates for Chum (rpm/vendor.tar.xz)
+        run: HOST_CARGO=1 scripts/make-vendor.sh
+      - name: Builds and tests with Rust 1.75 from the vendored crates (as on Chum's OBS)
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_TARGET_DIR: target/msrv
+        run: |
+          rustup toolchain install 1.75.0 --profile minimal
+          printf '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "%s"\n' \
+            "$PWD/target/vendor/vendor" > target/vendored.toml
+          cargo +1.75.0 test --locked --offline --config target/vendored.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vendor
+          path: rpm/vendor.tar.xz
+          if-no-files-found: error
 
   rpm:
     needs: checks
@@ -89,6 +108,10 @@ jobs:
             target/*-unknown-linux-*
           key: rpm-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rpm-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vendor
+          path: rpm
       - name: Build
         run: scripts/sdk-build.sh ${{ matrix.arch }}
       - name: Look inside the package

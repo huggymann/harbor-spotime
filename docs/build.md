@@ -3,7 +3,7 @@
 | What | Version | Where |
 |---|---|---|
 | Sailfish OS target | 5.1.0.11 (Qt 5.6.3) | `coderus/sailfishos-platform-sdk:5.1.0.11` |
-| Rust | 1.95.0 (librespot 0.8 needs ≥ 1.85; SFOS ships 1.75) | `rust-toolchain.toml`, `scripts/sdk/Dockerfile` |
+| Rust | 1.95.0 for our builds; the code and `Cargo.lock` also build with 1.75, which SFOS ships and Chum uses | `rust-toolchain.toml`, `scripts/sdk/Dockerfile`, `core/Cargo.toml` (`rust-version`) |
 | rustup-init | 1.29.2, sha256-pinned | `scripts/sdk/Dockerfile` |
 | librespot | 0.8.0, no default features + `rustls-tls-webpki-roots`, `pulseaudio-backend` | `core/Cargo.toml` |
 
@@ -20,6 +20,10 @@
    prebuilt core. RPMs come back into `RPMS/`.
 
 Architectures: `aarch64` (default; Xperia 10 III), `armv7hl`, `i486` (emulator).
+
+`CORE=source scripts/sdk-build.sh <arch>` skips step 2: the spec then builds the core itself
+from `rpm/vendor.tar.xz` (`scripts/make-vendor.sh`) with Jolla's Rust 1.75 in scratchbox2,
+offline, exactly as Chum's OBS does (docs/chum.md). Slower (`-j1`).
 
 ## Checks
 

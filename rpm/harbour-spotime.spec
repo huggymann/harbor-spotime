@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 Name:       harbour-spotime
 Summary:    Unofficial music streaming client for Sailfish OS
-Version:    1.0.0
+Version:    1.0.1
 Release:    1
 License:    GPLv3
 URL:        https://github.com/huggymann/harbor-spotime
 Source0:    %{name}-%{version}.tar.bz2
+# The Rust crates of Cargo.lock (scripts/make-vendor.sh): OBS builds without network.
+Source1:    vendor.tar.xz
 Requires:   sailfishsilica-qt5 >= 0.10.9
 # The stored login lives in Sailfish Secrets.
 Requires:   sailfishsecretsdaemon
@@ -27,17 +29,41 @@ BuildRequires:  pkgconfig(Qt5Network)
 BuildRequires:  pkgconfig(sailfishsecrets)
 BuildRequires:  pkgconfig(libresourceqt5)
 BuildRequires:  desktop-file-utils
+# The Rust core is built here unless a prebuilt one is in target/ (scripts/sdk-build.sh).
+# Sailfish OS 5.1 and 5.2 ship Rust 1.75 (core/Cargo.toml: rust-version).
+BuildRequires:  rust >= 1.75
+BuildRequires:  cargo
 
 %description
-Native Sailfish OS client for Spotify Premium accounts. Playback runs on
-Spotify Soloist, Spotify's official engine, which the app downloads from
-Spotify on request. Not affiliated with or supported by Spotify.
+Native Sailfish OS client for Spotify Premium accounts: search, library,
+player, queue, lock screen controls, Spotify Connect and offline playing of
+songs you listened to. Playback runs on Spotify Soloist, Spotify's official
+engine, which the app downloads from Spotify on request. Not affiliated with
+or supported by Spotify.
+
+# Metadata for SailfishOS:Chum (github.com/sailfishos-chum/main, Metadata.md).
+%if 0%{?_chum}
+Title: Spotime
+Type: desktop-application
+Categories:
+ - AudioVideo
+ - Audio
+ - Player
+Custom:
+  Repo: https://github.com/huggymann/harbor-spotime
+PackageIcon: https://github.com/huggymann/harbor-spotime/raw/main/icons/172x172/harbour-spotime.png
+AIRating: V
+AINote: Written with Claude (Anthropic) under the maintainer's direction; tested on a phone
+Links:
+  Homepage: https://github.com/huggymann/harbor-spotime
+  Help: https://github.com/huggymann/harbor-spotime#-faq
+  Bugtracker: https://github.com/huggymann/harbor-spotime/issues
+%endif
 
 %prep
 %setup -q -n %{name}-%{version}
 
 %build
-# The Rust core is prebuilt by scripts/build-core.sh (docs/build.md).
 %ifarch aarch64
 %define rust_triple aarch64-unknown-linux-gnu
 %endif
@@ -47,6 +73,33 @@ Spotify on request. Not affiliated with or supported by Spotify.
 %ifarch %{ix86}
 %define rust_triple i686-unknown-linux-gnu
 %endif
+# The Rust core: prebuilt by scripts/build-core.sh for GitHub builds (docs/build.md); built
+# here from the vendored crates on OBS (Chum), with Jolla's Rust in scratchbox2.
+if [ ! -f target/%{rust_triple}/release/libspotime_core.a ]; then
+    rm -rf vendor
+    tar -xJf %{SOURCE1}
+    mkdir -p .cargo
+    cat >> .cargo/config.toml <<'CARGO'
+
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+CARGO
+    # Scratchbox2: rustc must be told which architecture to emit.
+    export SB2_RUST_TARGET_TRIPLE=%{rust_triple}
+    export CARGO_HOME="$PWD/.cargo-home"
+    # Scratchbox's /tmp can lose rustc's temporary files.
+    export TMPDIR="$PWD/.tmp"
+    mkdir -p "$TMPDIR"
+    # One job: OBS stops builds after 30 minutes without output, and parallel rustc under
+    # emulation stalls.
+    # C code (ring) through the target's own gcc: inside scratchbox2 there is no
+    # <triple>-gcc cross compiler, which the cc crate would look for otherwise.
+    env "CC_%{rust_triple}=gcc" "AR_%{rust_triple}=ar" \
+        cargo build --offline --locked --release -j1 --target %{rust_triple} -p spotime-core
+fi
 %qmake5 RUST_TRIPLE=%{rust_triple}
 %make_build
 
@@ -64,6 +117,11 @@ desktop-file-install --delete-original --dir %{buildroot}%{_datadir}/application
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Mon Dec 21 2026 Spotime contributors - 1.0.1-1
+- Builds from source with Sailfish OS's own Rust 1.75 and without network, for
+  SailfishOS:Chum; the release carries the Rust crates (vendor.tar.xz)
+- Chum metadata: title, categories, icon, links
+
 * Sun Dec 20 2026 Spotime contributors - 1.0.0-1
 - First public release: search, library, player, queue, lock screen and headset
   controls, Spotify Connect devices, offline playing from the engine cache, offline
