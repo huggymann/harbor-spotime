@@ -111,6 +111,23 @@ developer app of your own (Spotify gives these out per person):
 ## ❓ FAQ
 
 <details>
+<summary><b>Why Spotify Soloist, and why no downloads?</b></summary>
+
+There are two ways to play Spotify on a phone that Spotify has no app for:
+
+- **Reimplement Spotify's private protocol** (as [librespot](https://github.com/librespot-org/librespot)
+  does) and decrypt the audio on the phone. That would make downloads easy, but it goes around
+  Spotify's copy protection and breaks Spotify's terms. Spotify also blocks such clients:
+  librespot was refused on our test account.
+- **Use Spotify's own engine, Soloist.** It is official, signs in properly and gets Spotify's
+  fixes. It has no download function, and Spotime does not work around that.
+
+Spotime takes the second way. Offline playing uses only what Soloist keeps in its own cache:
+songs you listened to on the phone (see [Offline playing](#-features)). Some clients for other
+services offer real downloads because they decrypt the audio themselves; Spotime will not.
+</details>
+
+<details>
 <summary><b>Why does the engine "run out" after 90 days?</b></summary>
 
 Every Soloist build from Spotify stops working 90 days after Spotify built it. Spotime checks
